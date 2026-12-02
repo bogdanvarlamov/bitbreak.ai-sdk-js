@@ -37,9 +37,20 @@ if (!files.length) {
   process.exit(1);
 }
 
+// On GitHub Actions, also report each failure as an annotation (scripts/gh-reporter.mjs), so it
+// shows on the run's summary page.
+const reporters = process.env.GITHUB_ACTIONS
+  ? [
+      '--test-reporter=spec',
+      '--test-reporter-destination=stdout',
+      `--test-reporter=${new URL('./gh-reporter.mjs', import.meta.url).href}`,
+      '--test-reporter-destination=stdout',
+    ]
+  : [];
+
 const r = spawnSync(
   process.execPath,
-  ['--import', 'tsx', '--test', '--test-force-exit', '--test-concurrency=2', ...files],
+  ['--import', 'tsx', '--test', '--test-force-exit', '--test-concurrency=2', ...reporters, ...files],
   {
     stdio: 'inherit',
     env,
