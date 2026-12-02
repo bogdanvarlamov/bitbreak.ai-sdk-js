@@ -108,6 +108,7 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
   const log = node.opts.logger;
   const dataDir = node.opts.dataDir;
   for (const w of config.workers || []) node.work(w);
+  for (const r of config.reviewers || []) node.review(r);
 
   const claimsCfg = config.claims || {};
   const maxHoldDefault = claimsCfg.maxHoldMs ?? 3600000;

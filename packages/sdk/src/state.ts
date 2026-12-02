@@ -206,12 +206,17 @@ export function evaluateTask(task: TaskState | undefined, ctx: EvaluateContext):
 
   // Delivered but not acknowledged is not claimable: re-running costs money and proves nothing.
   if (task.status === 'completed') {
-    if (task.requester_id && (task.requester_id === myId || (requesterId && task.requester_id === requesterId))) {
-      return { action: 'receive', reason: 'delivered; this node is the requester' };
-    }
     const spec = task.delivery_spec || ({} as any);
-    if (spec.confirm && spec.confirm_by && myTypes.includes(spec.confirm_by)) {
+    // Delegated receipt goes to a node advertising confirm_by. The requester then leaves it to
+    // that node instead of racing it (it can still receive by hand). The PoC let the requester
+    // race, which made confirm_by meaningless whenever the requester was online.
+    if (spec.confirm && spec.confirm_by && myTypes.includes(spec.confirm_by) && task.worker_id !== myId) {
       return { action: 'receive', reason: `delegated receipt ("${spec.confirm_by}") owed on a delivered task` };
+    }
+    const iAmRequester =
+      task.requester_id && (task.requester_id === myId || (requesterId && task.requester_id === requesterId));
+    if (iAmRequester && !spec.confirm_by) {
+      return { action: 'receive', reason: 'delivered; this node is the requester' };
     }
     return {
       action: 'skip',

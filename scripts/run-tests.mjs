@@ -30,8 +30,12 @@ const files = ['packages/sdk/test', 'packages/daemon/test', 'packages/mcp/test',
       return [];
     }
   })
-  .filter((f) => !filter || f.includes(filter))
+  .filter((f) => !filter || f.replace(/\\/g, '/').includes(filter.replace(/\\/g, '/')))
   .sort();
+if (!files.length) {
+  console.error(`no test files match "${filter}"`);
+  process.exit(1);
+}
 
 const r = spawnSync(
   process.execPath,

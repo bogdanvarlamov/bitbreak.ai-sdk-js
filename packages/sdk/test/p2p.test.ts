@@ -55,15 +55,22 @@ describe('core flow', { concurrency: false }, () => {
       w.work({ types: ['generic'], handler: mock({ output: 'done' }) });
       // A node that never runs work can still be the reviewer: it only needs the type.
       reviewer.work({ types: ['reviewer'], handler: mock() });
-      // The requester that owns d1 is offline, so receipt falls to the delegated reviewer.
-      await req.post({
-        task_id: 'd1',
-        payload: {},
-        delivery: { confirm_by: 'reviewer', requester: 'offline-requester' },
-      });
+      // The requester is online but leaves receipt to the delegated reviewer.
+      await req.post({ task_id: 'd1', payload: {}, delivery: { confirm_by: 'reviewer' } });
       await until(() => req.task('d1')?.status === 'acknowledged', 30000, 'delegated receipt');
       assert.equal(req.task('d1')!.receipt!.role, 'delegate');
       assert.equal(req.task('d1')!.receipt!.by, reviewer.myId);
+
+      // review(): the reviewer's own acceptance function rejects with retry, then accepts.
+      let seen = 0;
+      reviewer.review({
+        type: 'judge',
+        accept: () => (++seen === 1 ? { ok: false, reason: 'try again', retry: true } : true),
+      });
+      await req.post({ task_id: 'j1', payload: {}, delivery: { confirm_by: 'judge' } });
+      await until(() => req.task('j1')?.status === 'acknowledged', 30000, 'judge accepts');
+      assert.equal(req.task('j1')!.claims.length, 2, 'the rejected first delivery was re-run');
+      assert.equal(req.task('j1')!.receipt!.delegated_to, 'judge');
 
       // Owned by a requester that is not online, so nobody receives it on their own.
       await req.post({ task_id: 'd2', payload: {}, delivery: { requester: 'offline-requester' } });

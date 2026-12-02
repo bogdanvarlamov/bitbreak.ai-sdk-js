@@ -2,12 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { NodeOptions, WorkOptions } from '@bitbreak/sdk';
+import type { AcceptFn, NodeOptions, WorkOptions } from '@bitbreak/sdk';
 
 export interface DaemonConfig {
   node: NodeOptions;
   /** Handlers this daemon runs, as with node.work(). */
   workers?: WorkOptions[];
+  /** Review delegated results (delivery.confirm_by) of these types, as with node.review(). */
+  reviewers?: Array<{ type: string; accept: AcceptFn }>;
   /** Process every *.json dropped here: a task, a plan, a grant, or a working-group command. */
   inboxDir?: string;
   /** Join a working group from every invite file dropped here. */

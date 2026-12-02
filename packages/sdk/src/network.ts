@@ -271,6 +271,27 @@ export async function announceHeads(db: any) {
   } catch {}
 }
 
+/**
+ * Dial bootstrap addresses this peer is not connected to. Called on a timer, because a peer that
+ * starts before its bootstrap peer (common with Compose or a machine that boots later) would
+ * otherwise never connect.
+ */
+export async function redialBootstrap(peer: Peer) {
+  const libp2p = peer.ipfs.libp2p;
+  const connected = new Set<string>(libp2p.getConnections().map((c: any) => c.remoteAddr.toString()));
+  const peers = new Set(libp2p.getPeers().map((p: any) => p.toString()));
+  for (const addr of peer.config.network.bootstrap) {
+    const id = addr.split('/p2p/')[1];
+    if ((id && peers.has(id)) || connected.has(addr)) continue;
+    // An address without /p2p/<id>: skip it once we are connected to anyone at that host and port.
+    if (!id && [...connected].some((a) => a.startsWith(addr))) continue;
+    try {
+      await libp2p.dial(multiaddr(addr), { signal: AbortSignal.timeout(5000) });
+      peer.config.logger.info(`🔗 dialed bootstrap peer ${addr}`);
+    } catch {}
+  }
+}
+
 /** Dial a peer at the given addresses unless already connected. Never throws. */
 export async function dialPeer(peer: Peer, peerId: string, addrs: string[], timeoutMs = 5000): Promise<boolean> {
   const libp2p = peer.ipfs.libp2p;

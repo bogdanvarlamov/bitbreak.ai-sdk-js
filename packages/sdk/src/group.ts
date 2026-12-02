@@ -55,6 +55,8 @@ export interface GroupContext {
   logger: Logger;
   workers: WorkerRegistration[];
   acceptFns: Map<string, AcceptFn>;
+  /** Acceptance functions for delegated receipt, by the confirm_by type this node reviews. */
+  reviewers: Map<string, AcceptFn>;
   activity(a: Activity): void;
   stateChanged(group: string): void;
   /** Called after every local write, so the node can re-announce the log's heads. */
@@ -127,7 +129,7 @@ export class GroupRuntime {
   /** The worker types this node executes in this group. */
   myTypes(): string[] {
     if (!this.cfg.executes) return [];
-    return [...new Set(this.ctx.workers.flatMap((w) => w.types))];
+    return [...new Set([...this.ctx.workers.flatMap((w) => w.types), ...this.ctx.reviewers.keys()])];
   }
 
   async init() {
@@ -666,13 +668,16 @@ export class GroupRuntime {
       const checks = validateResult(record, task.delivery, artifact, task.delivery_spec?.expect || {});
       let blocking = checks.filter((c) => !c.ok && c.blocking !== false);
 
-      // The requester's own acceptance function, after the built-in checks.
+      // After the built-in checks: the requester's own acceptance function, or this reviewer's
+      // for a delegated receipt.
       const fn =
-        this.ctx.acceptFns.get(`task:${taskId}`) ||
-        (task.plan_id ? this.ctx.acceptFns.get(`plan:${task.plan_id}`) : undefined);
+        auth.role === 'delegate'
+          ? this.ctx.reviewers.get(auth.delegated_to!)
+          : this.ctx.acceptFns.get(`task:${taskId}`) ||
+            (task.plan_id ? this.ctx.acceptFns.get(`plan:${task.plan_id}`) : undefined);
       let retry = true;
       let reason: string | undefined;
-      if (!blocking.length && fn && (auth.role === 'requester' || auth.role === 'self')) {
+      if (!blocking.length && fn) {
         let verdict;
         try {
           verdict = await fn(

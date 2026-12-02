@@ -15,6 +15,7 @@ import {
   bounded,
   createPeer,
   openGroupDb,
+  redialBootstrap,
   stopPeer,
   waitForSync,
   type Peer,
@@ -105,6 +106,7 @@ export class BitbreakNode extends EventEmitter {
   private enc!: EncKey;
   private workers: WorkerRegistration[] = [];
   private acceptFns = new Map<string, AcceptFn>();
+  private reviewers = new Map<string, AcceptFn>();
   private working = new Map<string, Working>();
   private registry: { groups: Record<string, any> } = { groups: {} };
   private channel: { db: any; state: Map<string, any> } | null = null;
@@ -141,6 +143,7 @@ export class BitbreakNode extends EventEmitter {
       logger: this.logger,
       workers: this.workers,
       acceptFns: this.acceptFns,
+      reviewers: this.reviewers,
       activity: (a: Activity) => this.emit('activity', a),
       stateChanged: (g: string) => this.emit('state', g),
       wrote: (db: any) => this.announceSoon(db),
@@ -214,6 +217,8 @@ export class BitbreakNode extends EventEmitter {
     );
     // Heals entries a peer failed to verify or never saw. One small pubsub message per log.
     this.timers.push(setInterval(() => this.announce(), 15000));
+    if (o.network.bootstrap.length)
+      this.timers.push(setInterval(() => redialBootstrap(this.peer).catch(() => {}), 10000));
     await this.tick();
     return this;
   }
@@ -233,9 +238,23 @@ export class BitbreakNode extends EventEmitter {
     return this;
   }
 
-  /** The worker types registered with work(). */
+  /**
+   * Review results on the requester's behalf: this node takes the receipt of any task whose
+   * delivery.confirm_by is `type`, and runs `accept` after the built-in checks. A node never
+   * reviews results it produced itself.
+   */
+  review(options: { type: string; accept: AcceptFn }) {
+    if (!options?.type || typeof options.accept !== 'function')
+      throw new Error('review() needs a "type" and an "accept" function');
+    this.reviewers.set(String(options.type), options.accept);
+    this.logger.info(`🧐 reviewing type: ${options.type}`);
+    this.scanAll();
+    return this;
+  }
+
+  /** The worker types registered with work(), plus the types this node reviews. */
   types(): string[] {
-    return [...new Set(this.workers.flatMap((w) => w.types))];
+    return [...new Set([...this.workers.flatMap((w) => w.types), ...this.reviewers.keys()])];
   }
 
   group(id?: string): GroupRuntime {
