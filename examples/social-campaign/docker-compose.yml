@@ -1,0 +1,64 @@
+# Six specialist services on one host, one bitbreak group. Values come from .env (see .env.example).
+x-node: &node
+  build:
+    context: ../..
+    dockerfile: examples/social-campaign/Dockerfile
+  image: bitbreak-campaign
+  restart: unless-stopped
+  environment: &env
+    BITBREAK_GROUP: campaign
+    BITBREAK_NETWORK: private
+    BITBREAK_MDNS: '0'
+    BITBREAK_WRITE_ACCESS: open
+    BITBREAK_BOOTSTRAP: /dns4/requester/tcp/4001
+    BITBREAK_MOCK: ${BITBREAK_MOCK:-0}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+    OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+
+services:
+  requester:
+    <<: *node
+    environment:
+      <<: *env
+      ROLE: requester
+      BITBREAK_BOOTSTRAP: ''
+      BITBREAK_TCP_PORT: '4001'
+    ports:
+      - '${REQUESTER_PORT:-4001}:4001'
+    volumes:
+      - requester_data:/data
+      - ./inbox:/inbox
+  ideas:
+    <<: *node
+    depends_on: [requester]
+    environment: { <<: *env, ROLE: ideas }
+    volumes: [ideas_data:/data]
+  drafter:
+    <<: *node
+    depends_on: [requester]
+    environment: { <<: *env, ROLE: drafter }
+    volumes: [drafter_data:/data]
+  judge:
+    <<: *node
+    depends_on: [requester]
+    environment: { <<: *env, ROLE: judge }
+    volumes: [judge_data:/data]
+  engagement:
+    <<: *node
+    depends_on: [requester]
+    environment: { <<: *env, ROLE: engagement }
+    volumes: [engagement_data:/data]
+  ranker:
+    <<: *node
+    depends_on: [requester]
+    environment: { <<: *env, ROLE: ranker }
+    volumes: [ranker_data:/data]
+
+volumes:
+  requester_data:
+  ideas_data:
+  drafter_data:
+  judge_data:
+  engagement_data:
+  ranker_data:

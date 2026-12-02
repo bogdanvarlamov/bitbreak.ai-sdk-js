@@ -1,0 +1,49 @@
+{
+  "plan_id": "launch-campaign",
+  "waves": [
+    [
+      {
+        "task_id": "ideas",
+        "worker_type": "ideas",
+        "instructions": "Three campaign ideas for the launch of a reusable coffee cup that keeps drinks hot for 12 hours.",
+        "payload": { "product": "reusable coffee cup", "audience": "commuters", "count": 3 }
+      }
+    ],
+    [
+      {
+        "task_id": "draft-1",
+        "worker_type": "draft",
+        "payload": { "idea": 1 },
+        "needs": ["ideas"],
+        "delivery": { "confirm_by": "judge" }
+      },
+      {
+        "task_id": "draft-2",
+        "worker_type": "draft",
+        "payload": { "idea": 2 },
+        "needs": ["ideas"],
+        "delivery": { "confirm_by": "judge" }
+      },
+      {
+        "task_id": "draft-3",
+        "worker_type": "draft",
+        "payload": { "idea": 3 },
+        "needs": ["ideas"],
+        "delivery": { "confirm_by": "judge" }
+      }
+    ],
+    [
+      { "task_id": "engagement-1", "worker_type": "engagement", "payload": { "post": 1 }, "needs": ["draft-1"] },
+      { "task_id": "engagement-2", "worker_type": "engagement", "payload": { "post": 2 }, "needs": ["draft-2"] },
+      { "task_id": "engagement-3", "worker_type": "engagement", "payload": { "post": 3 }, "needs": ["draft-3"] }
+    ],
+    [
+      {
+        "task_id": "rank",
+        "worker_type": "rank",
+        "payload": {},
+        "needs": ["draft-1", "draft-2", "draft-3", "engagement-1", "engagement-2", "engagement-3"]
+      }
+    ]
+  ]
+}
