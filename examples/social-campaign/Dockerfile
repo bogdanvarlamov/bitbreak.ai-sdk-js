@@ -1,7 +1,7 @@
 # Built from the repository root: docker compose (in this folder) sets the context to ../..
 # Once the packages are on npm, a Dockerfile outside this repository only needs:
 #   RUN npm install @bitbreak/sdk @bitbreak/daemon
-FROM node:22-slim
+FROM node:24-slim
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages ./packages

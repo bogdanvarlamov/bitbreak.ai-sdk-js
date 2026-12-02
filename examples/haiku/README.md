@@ -11,7 +11,7 @@ This guide shows:
 
 ## What you need
 
-- Node.js 20 or later.
+- Node.js 24 or later.
 - A model endpoint that speaks the OpenAI chat API. The tested path is OpenAI itself. Other options are listed under [Other model servers](#other-model-servers).
 
 ## Run it

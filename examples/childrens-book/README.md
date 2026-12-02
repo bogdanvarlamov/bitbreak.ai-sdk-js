@@ -27,7 +27,7 @@ This guide shows:
 
 ## What you need
 
-- Node.js 20 or later on every machine, with `npm install -g @bitbreak/daemon`, and this folder copied to each machine.
+- Node.js 24 or later on every machine, with `npm install -g @bitbreak/daemon`, and this folder copied to each machine.
 - An OpenAI API key on the story machine.
 - An OpenAI-compatible local LLM on the prompts machine, for example Ollama, LM Studio or llama.cpp (see the [haiku guide](../haiku/README.md#other-model-servers)).
 - An image generator on the GPU machine. Start with `IMAGE_BACKEND=placeholder` to test the whole flow without one.

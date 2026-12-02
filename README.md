@@ -32,4 +32,4 @@ npm test            # unit and multi-node tests with the mock handler
 npm run lint
 ```
 
-Node.js 20 or later. MIT licensed.
+Node.js 24 or later. MIT licensed.
