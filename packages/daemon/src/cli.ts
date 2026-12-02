@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createNode, silentLogger } from '@bitbreak/sdk';
 import { DaemonClient } from './client.js';
@@ -166,15 +167,16 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-const isMain = (() => {
+/** True when this file is the program being run (directly, or through an npm bin link). */
+export function isMainModule(metaUrl: string) {
   try {
-    return path.resolve(process.argv[1] || '') === path.resolve(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));
+    return fs.realpathSync(process.argv[1] || '') === fs.realpathSync(fileURLToPath(metaUrl));
   } catch {
     return false;
   }
-})();
-const invokedAsBin = /[\\/](bitbreak|cli\.js)$/.test(process.argv[1] || '');
-if (isMain || invokedAsBin) {
+}
+
+if (isMainModule(import.meta.url)) {
   main().then(
     (code) => {
       if (code !== null) process.exit(code);
