@@ -395,7 +395,13 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
   const server = http.createServer(async (req, res) => {
     const send = (status: number, obj: unknown) => {
       const s = JSON.stringify(obj);
-      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(s) });
+      // No keep-alive. The API is local and low-traffic, and idle kept-alive sockets made Node 26's
+      // fetch throw an uncaught "socket idle timeout" in clients when it closed them.
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(s),
+        connection: 'close',
+      });
       res.end(s);
     };
     try {

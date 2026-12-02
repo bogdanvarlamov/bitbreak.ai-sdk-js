@@ -179,6 +179,8 @@ describe('access', { concurrency: false }, () => {
         assert.equal(outsider.tasks().length, 0);
         assert.equal(wrong.tasks().length, 0);
         assert.equal(outsider.peer.ipfs.libp2p.getPeers().length, 0);
+        // A private node uses no public HTTP services (delegated routing, gateways).
+        assert.equal(owner.peer.ipfs.libp2p.services.delegatedRouting, undefined);
       } finally {
         await stopAll(member, outsider, wrong);
       }

@@ -1,6 +1,7 @@
 // Helia (IPFS) + libp2p + OrbitDB setup. Ported from the PoC's lib/node.js.
 import fs from 'node:fs';
 import path from 'node:path';
+import { bitswap } from '@helia/block-brokers';
 import { gossipsub } from '@libp2p/gossipsub';
 import { mdns } from '@libp2p/mdns';
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from '@libp2p/crypto/keys';
@@ -81,10 +82,16 @@ export async function createPeer(config: PeerConfig): Promise<Peer> {
     const psk = new TextEncoder().encode(`/key/swarm/psk/1.0.0/\n/base16/\n${net.swarmKey.toLowerCase()}`);
     libp2p.connectionProtector = preSharedKey({ psk });
   }
+  // A private group must not reach the public internet. Helia's defaults would ask a public
+  // delegated-routing service (HTTP) for content and fetch blocks from public HTTPS gateways
+  // alongside bitswap. Besides leaking which CIDs this node wants, those idle HTTP sockets made
+  // Node 26's fetch throw uncaught "socket idle timeout" errors. Bitswap with group peers is all
+  // a private node needs.
+  if (isPrivate) delete libp2p.services.delegatedRouting;
 
   let ipfs: any;
   try {
-    ipfs = await createHelia({ libp2p, blockstore } as any);
+    ipfs = await createHelia({ libp2p, blockstore, ...(isPrivate ? { blockBrokers: [bitswap()] } : {}) } as any);
   } catch (e) {
     await blockstore.close().catch(() => {});
     throw e;
