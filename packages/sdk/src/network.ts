@@ -145,9 +145,28 @@ export async function openGroupDb(peer: Peer, g: GroupDbConfig): Promise<any> {
       });
   }
   const db = await orbitdb.open(target, openOptions);
+  watchSyncErrors(db, g.group, config.logger);
   const net = config.network;
   if (net.mode !== 'private' && !net.swarmKey && net.rendezvousMs > 0) startRendezvous(peer, db);
   return db;
+}
+
+/**
+ * OrbitDB reports sync failures as 'error' events on the database, and an EventEmitter with no
+ * 'error' listener throws, which crashes the process. Known cause: OrbitDB 4 sends a joining peer
+ * its heads as separate writes on one stream and decodes each received chunk as one entry, so
+ * when TCP merges two heads into one chunk the decode fails ("CBOR decode error"). Nothing is
+ * lost for good: the node re-announces its heads every 15 s (announceHeads), which heals the sync.
+ * So log these instead of crashing: the first one as a warning, the rest at debug level.
+ */
+function watchSyncErrors(db: any, group: string, logger: Logger) {
+  let count = 0;
+  db.events.on('error', (err: any) => {
+    count++;
+    const msg = `sync error in group ${group} (${count}): ${err?.message || err}; the next head announcement retries it`;
+    if (count === 1) logger.warn(`⚠️  ${msg}`);
+    else logger.debug?.(msg);
+  });
 }
 
 export interface AccessInfo {

@@ -82,6 +82,20 @@ describe('core flow', { concurrency: false }, () => {
     }
   });
 
+  test('a sync error from OrbitDB is logged, not thrown', T, async () => {
+    const n = await startNode('sync-error');
+    try {
+      // Without an 'error' listener this emit would throw and crash the process.
+      n.root.db.events.emit('error', new Error('CBOR decode error: too many terminals, data makes no sense'));
+      n.work({ types: ['generic'], handler: mock({ output: 'still working' }) });
+      const r = await n.run({ task_id: 'after-error', payload: {} }, { timeoutMs: 20000 });
+      assert.equal(r.text, 'still working');
+      assert.ok((n.opts.logger as any).lines.some((l: string) => /sync error in group test/.test(l)));
+    } finally {
+      await stopAll(n);
+    }
+  });
+
   test('restart: finished work is not re-run', T, async () => {
     const dir = await tmpDir('restart');
     let calls = 0;
