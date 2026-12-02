@@ -31,8 +31,13 @@ export interface RunningDaemon {
 export function writePrivateFile(file: string, content: string) {
   fs.writeFileSync(file, content, { mode: 0o600 });
   if (process.platform === 'win32') {
-    const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${os.userInfo().username}` : os.userInfo().username;
-    const r = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], { windowsHide: true, encoding: 'utf8' });
+    const user = process.env.USERDOMAIN
+      ? `${process.env.USERDOMAIN}\\${os.userInfo().username}`
+      : os.userInfo().username;
+    const r = spawnSync('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], {
+      windowsHide: true,
+      encoding: 'utf8',
+    });
     if (r.status !== 0) throw new Error(`could not restrict access to ${file}: ${(r.stderr || r.stdout || '').trim()}`);
   }
 }
@@ -65,9 +70,13 @@ export function summarizeTask(t: TaskState) {
     max_attempts: t.max_attempts ?? null,
     worker_id: t.worker_id ?? null,
     result_cid: t.result_cid,
-    delivery: t.delivery ? { method: t.delivery.method, content_type: t.delivery.content_type ?? null, bytes: t.delivery.bytes ?? null } : null,
+    delivery: t.delivery
+      ? { method: t.delivery.method, content_type: t.delivery.content_type ?? null, bytes: t.delivery.bytes ?? null }
+      : null,
     error: t.error,
-    receipt: t.receipt ? { role: t.receipt.role, by: t.receipt.by, reason: t.receipt.reason, checks: t.receipt.checks } : null,
+    receipt: t.receipt
+      ? { role: t.receipt.role, by: t.receipt.by, reason: t.receipt.reason, checks: t.receipt.checks }
+      : null,
   };
 }
 
@@ -172,13 +181,17 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
       draining = true;
       try {
         // Leave inbox files in place until this node may write; they are picked up once granted.
-        if (config.inboxDir && node.identity().canWrite) await drainDir(config.inboxDir, (d) => node.handle(d), 'queued');
-        if (config.joinDir) await drainDir(config.joinDir, (inv) => node.joinWorkingGroup(inv, 'invite file'), 'joined');
+        if (config.inboxDir && node.identity().canWrite)
+          await drainDir(config.inboxDir, (d) => node.handle(d), 'queued');
+        if (config.joinDir)
+          await drainDir(config.joinDir, (inv) => node.joinWorkingGroup(inv, 'invite file'), 'joined');
       } finally {
         draining = false;
       }
     };
-    timers.push(setInterval(() => tick().catch((e) => log.error(`inbox error: ${e.message}`)), Math.max(500, node.opts.scanMs)));
+    timers.push(
+      setInterval(() => tick().catch((e) => log.error(`inbox error: ${e.message}`)), Math.max(500, node.opts.scanMs)),
+    );
     await tick();
     if (config.inboxDir) log.info(`   inbox: ${path.resolve(config.inboxDir)}`);
     if (config.joinDir) log.info(`   join dir: ${path.resolve(config.joinDir)}`);
@@ -224,7 +237,12 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
     return t;
   };
   const typesOf = (v: unknown): string[] => {
-    const types = Array.isArray(v) ? v.map(String) : String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const types = Array.isArray(v)
+      ? v.map(String)
+      : String(v || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
     if (!types.length) throw new HttpError(400, '"types" is required');
     return types;
   };
@@ -281,7 +299,8 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
     // admin and inbox-style items
     if (a === 'grants' && method === 'POST') {
       const { ids } = await body();
-      if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, '"ids" must be a non-empty array of write identities');
+      if (!Array.isArray(ids) || !ids.length)
+        throw new HttpError(400, '"ids" must be a non-empty array of write identities');
       await node.grant(ids, group);
       return { granted: ids };
     }
@@ -304,7 +323,12 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
     }
     // external work
     if (a === 'claimable' && method === 'GET') {
-      return { tasks: node.claimable(typesOf(q.get('types')), group).map(summarizeTask).map((t) => ({ ...t, ...pickContent(mustTask(t.task_id, group)) })) };
+      return {
+        tasks: node
+          .claimable(typesOf(q.get('types')), group)
+          .map(summarizeTask)
+          .map((t) => ({ ...t, ...pickContent(mustTask(t.task_id, group)) })),
+      };
     }
     if (a === 'claims' && !b && method === 'POST') {
       const v = await body();
@@ -315,7 +339,13 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
       });
       const wt = claim.task.worker_type || 'generic';
       const maxHoldMs = claimsCfg.maxHoldMsByType?.[wt] ?? maxHoldDefault;
-      held.set(heldKey(claim.task.task_id, g), { taskId: claim.task.task_id, group: g, session: s.id, claimedAt: Date.now(), maxHoldMs });
+      held.set(heldKey(claim.task.task_id, g), {
+        taskId: claim.task.task_id,
+        group: g,
+        session: s.id,
+        claimedAt: Date.now(),
+        maxHoldMs,
+      });
       return {
         task: { ...summarizeTask(claim.task), ...pickContent(claim.task) },
         inputs: Object.fromEntries(Object.entries(claim.inputs).map(([k, r]) => [k, encodeResult(r)])),
@@ -371,7 +401,8 @@ export async function startDaemon(config: DaemonConfig): Promise<RunningDaemon> 
       const auth = req.headers.authorization || '';
       const given = Buffer.from(auth.startsWith('Bearer ') ? auth.slice(7) : '');
       const want = Buffer.from(token);
-      if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) throw new HttpError(401, 'missing or wrong control token');
+      if (given.length !== want.length || !crypto.timingSafeEqual(given, want))
+        throw new HttpError(401, 'missing or wrong control token');
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
       if (parts[0] !== API_VERSION) throw new HttpError(404, `unknown API version; use /${API_VERSION}/...`);

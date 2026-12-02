@@ -18,7 +18,11 @@ export function mock(options: MockOptions = {}): Handler {
     if (delay) {
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(resolve, delay);
-        ctx.signal.addEventListener('abort', () => (clearTimeout(t), reject(ctx.signal.reason || new Error('aborted'))), { once: true });
+        ctx.signal.addEventListener(
+          'abort',
+          () => (clearTimeout(t), reject(ctx.signal.reason || new Error('aborted'))),
+          { once: true },
+        );
       });
     }
     if (p.mock_fail) throw new Error(String(p.mock_fail));

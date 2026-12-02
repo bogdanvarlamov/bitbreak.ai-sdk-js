@@ -29,7 +29,6 @@
     "@types/node": "^20.19.43",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
-    "license-checker-rseidelsohn": "^5.0.1",
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",

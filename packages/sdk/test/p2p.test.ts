@@ -21,23 +21,27 @@ describe('core flow', { concurrency: false }, () => {
     }
   });
 
-  test('cross-node: worker delivers a large artifact over IPFS; requester keeps it after the worker leaves', T, async () => {
-    const req = await startNode('req');
-    const big = 'x'.repeat(50000);
-    const w = await startNode('w', { network: { bootstrap: [dialAddr(req)] } });
-    try {
-      w.work({ types: ['generic'], handler: mock({ output: big }) });
-      const r = await req.run({ task_id: 'c1', payload: {} }, { timeoutMs: 30000 });
-      assert.equal(r.text!.length, 50000);
-      assert.equal(req.task('c1')!.delivery!.method, 'ipfs');
-      assert.equal(req.task('c1')!.receipt!.role, 'requester');
-      await w.stop();
-      const again = await req.getResult('c1');
-      assert.equal(again.text!.length, 50000, 'requester should serve its pinned copy');
-    } finally {
-      await stopAll(req, w);
-    }
-  });
+  test(
+    'cross-node: worker delivers a large artifact over IPFS; requester keeps it after the worker leaves',
+    T,
+    async () => {
+      const req = await startNode('req');
+      const big = 'x'.repeat(50000);
+      const w = await startNode('w', { network: { bootstrap: [dialAddr(req)] } });
+      try {
+        w.work({ types: ['generic'], handler: mock({ output: big }) });
+        const r = await req.run({ task_id: 'c1', payload: {} }, { timeoutMs: 30000 });
+        assert.equal(r.text!.length, 50000);
+        assert.equal(req.task('c1')!.delivery!.method, 'ipfs');
+        assert.equal(req.task('c1')!.receipt!.role, 'requester');
+        await w.stop();
+        const again = await req.getResult('c1');
+        assert.equal(again.text!.length, 50000, 'requester should serve its pinned copy');
+      } finally {
+        await stopAll(req, w);
+      }
+    },
+  );
 
   test('a non-requester cannot acknowledge; delegated receipt works for the named type', T, async () => {
     const req = await startNode('req2');
@@ -52,7 +56,11 @@ describe('core flow', { concurrency: false }, () => {
       // A node that never runs work can still be the reviewer: it only needs the type.
       reviewer.work({ types: ['reviewer'], handler: mock() });
       // The requester that owns d1 is offline, so receipt falls to the delegated reviewer.
-      await req.post({ task_id: 'd1', payload: {}, delivery: { confirm_by: 'reviewer', requester: 'offline-requester' } });
+      await req.post({
+        task_id: 'd1',
+        payload: {},
+        delivery: { confirm_by: 'reviewer', requester: 'offline-requester' },
+      });
       await until(() => req.task('d1')?.status === 'acknowledged', 30000, 'delegated receipt');
       assert.equal(req.task('d1')!.receipt!.role, 'delegate');
       assert.equal(req.task('d1')!.receipt!.by, reviewer.myId);
@@ -137,7 +145,10 @@ describe('access', { concurrency: false }, () => {
       owner.work({ types: ['generic'], handler: mock({ output: 'members only' }) });
       await owner.run({ task_id: 'secret', payload: {} }, { timeoutMs: 20000 });
       const boot = [dialAddr(owner)];
-      const member = await startNode('pk-member', { network: { swarmKey: key, bootstrap: boot }, encryption: { password: 'pw' } });
+      const member = await startNode('pk-member', {
+        network: { swarmKey: key, bootstrap: boot },
+        encryption: { password: 'pw' },
+      });
       const outsider = await startNode('pk-out', { network: { bootstrap: boot } });
       const wrong = await startNode('pk-wrong', { network: { swarmKey: await generateSwarmKey(), bootstrap: boot } });
       try {
@@ -155,28 +166,32 @@ describe('access', { concurrency: false }, () => {
     }
   });
 
-  test('admin write access: an ungranted worker cannot claim until granted; an outsider can read but not post', T, async () => {
-    const req = await startNode('adm-req', { writeAccess: { mode: 'admin' } });
-    const admins = [req.identity().writeIdentity];
-    const boot = { bootstrap: [dialAddr(req)] };
-    const w = await startNode('adm-w', { writeAccess: { mode: 'admin', admins }, network: boot });
-    const reader = await startNode('adm-r', { writeAccess: { mode: 'admin', admins }, network: boot });
-    try {
-      assert.equal(req.identity().isAdmin, true);
-      assert.equal(w.identity().canWrite, false);
-      w.work({ types: ['generic'], handler: mock({ output: 'granted work' }) });
-      await req.post({ task_id: 'a1', payload: {} });
-      await until(() => reader.task('a1')?.status === 'queued', 20000, 'reader sees the task');
-      await new Promise((r) => setTimeout(r, 1500));
-      assert.equal(req.task('a1')!.claims.length, 0, 'ungranted worker claimed a task');
-      await assert.rejects(reader.post({ task_id: 'evil', payload: {} }));
-      await req.grant([w.identity().writeIdentity]);
-      const r = await req.waitForResult('a1', { timeoutMs: 30000 });
-      assert.equal(r.text, 'granted work');
-    } finally {
-      await stopAll(req, w, reader);
-    }
-  });
+  test(
+    'admin write access: an ungranted worker cannot claim until granted; an outsider can read but not post',
+    T,
+    async () => {
+      const req = await startNode('adm-req', { writeAccess: { mode: 'admin' } });
+      const admins = [req.identity().writeIdentity];
+      const boot = { bootstrap: [dialAddr(req)] };
+      const w = await startNode('adm-w', { writeAccess: { mode: 'admin', admins }, network: boot });
+      const reader = await startNode('adm-r', { writeAccess: { mode: 'admin', admins }, network: boot });
+      try {
+        assert.equal(req.identity().isAdmin, true);
+        assert.equal(w.identity().canWrite, false);
+        w.work({ types: ['generic'], handler: mock({ output: 'granted work' }) });
+        await req.post({ task_id: 'a1', payload: {} });
+        await until(() => reader.task('a1')?.status === 'queued', 20000, 'reader sees the task');
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.equal(req.task('a1')!.claims.length, 0, 'ungranted worker claimed a task');
+        await assert.rejects(reader.post({ task_id: 'evil', payload: {} }));
+        await req.grant([w.identity().writeIdentity]);
+        const r = await req.waitForResult('a1', { timeoutMs: 30000 });
+        assert.equal(r.text, 'granted work');
+      } finally {
+        await stopAll(req, w, reader);
+      }
+    },
+  );
 
   test('trust: a worker ignores tasks from a granted requester that is not in its allowlist', T, async () => {
     const admin = await startNode('tr-admin', { writeAccess: { mode: 'admin' } });
@@ -196,7 +211,11 @@ describe('access', { concurrency: false }, () => {
       await strict.stop();
       const relaxed = await startNode(
         'tr-strict2',
-        { writeAccess: { mode: 'admin', admins }, network: boot, trust: { requesters: [other.identity().writeIdentity] } },
+        {
+          writeAccess: { mode: 'admin', admins },
+          network: boot,
+          trust: { requesters: [other.identity().writeIdentity] },
+        },
         strict.opts.dataDir,
       );
       try {
@@ -251,7 +270,10 @@ describe('plans and results', { concurrency: false }, () => {
       n.work({ types: ['generic'], handler: mock() });
       await n.postPlan({
         plan_id: 'pb',
-        waves: [[{ task_id: 'bad', payload: { mock_fail: 'always' }, max_attempts: 1 }], [{ task_id: 'later', payload: {} }]],
+        waves: [
+          [{ task_id: 'bad', payload: { mock_fail: 'always' }, max_attempts: 1 }],
+          [{ task_id: 'later', payload: {} }],
+        ],
       });
       await until(() => n.plans().find((p) => p.plan_id === 'pb')?.blocked, 20000, 'plan blocked');
       await new Promise((r) => setTimeout(r, 1000));
@@ -265,13 +287,20 @@ describe('plans and results', { concurrency: false }, () => {
     const n = await startNode('accept');
     try {
       let attempt = 0;
-      n.work({ types: ['generic'], handler: mock({ output: () => (++attempt === 1 ? 'one line' : 'line 1\nline 2\nline 3') }) });
-      const threeLines = (r: any) => (r.text.split('\n').length === 3 ? true : { ok: false, reason: 'not three lines', retry: true });
+      n.work({
+        types: ['generic'],
+        handler: mock({ output: () => (++attempt === 1 ? 'one line' : 'line 1\nline 2\nline 3') }),
+      });
+      const threeLines = (r: any) =>
+        r.text.split('\n').length === 3 ? true : { ok: false, reason: 'not three lines', retry: true };
       const r = await n.run({ task_id: 'h1', payload: {} }, { accept: threeLines, timeoutMs: 30000 });
       assert.equal(r.text!.split('\n').length, 3);
       assert.equal(n.task('h1')!.claims.length, 2);
       await assert.rejects(
-        n.run({ task_id: 'h2', payload: {} }, { accept: () => ({ ok: false, reason: 'never', retry: false }), timeoutMs: 30000 }),
+        n.run(
+          { task_id: 'h2', payload: {} },
+          { accept: () => ({ ok: false, reason: 'never', retry: false }), timeoutMs: 30000 },
+        ),
         /rejected/,
       );
     } finally {
@@ -336,31 +365,39 @@ describe('working groups and channels', { concurrency: false }, () => {
     }
   });
 
-  test('channel: a worker of the wanted type applies and joins; the wrong type does not', { timeout: 150000 }, async () => {
-    const channel = { name: 'jobs' };
-    const owner = await startNode('ch-owner', { channel });
-    const boot = { bootstrap: [dialAddr(owner)] };
-    const good = await startNode('ch-good', { channel, network: boot });
-    const other = await startNode('ch-other', { channel, network: boot });
-    try {
-      good.work({ types: ['translate'], handler: mock({ output: 'bonjour' }) });
-      other.work({ types: ['code'], handler: mock() });
-      // An entry written while peers are still connecting is sometimes dropped by a new peer's sync.
-      // The node re-announces its heads every 15 seconds, so the solicitation can take that long.
-      await until(() => owner.peer.ipfs.libp2p.getPeers().length >= 2, 20000, 'peers connect');
-      await owner.openWorkingGroup({ id: 'wg2', network: 'private', solicit: { title: 'translate', worker_types: ['translate'], max_workers: 1 } });
-      await until(() => good.workingGroups().some((g) => g.id === 'wg2'), 75000, 'good worker joins');
-      await owner.post({ task_id: 'tr1', worker_type: 'translate', payload: {} }, { group: 'wg2' });
-      const r = await owner.waitForResult('tr1', { group: 'wg2', timeoutMs: 30000 });
-      assert.equal(r.text, 'bonjour');
-      assert.equal(other.workingGroups().length, 0);
-      assert.equal(
-        owner.solicitations().some((s) => s.applications.some((a: any) => a.applicant === other.myId)),
-        false,
-        'a worker of the wrong type applied',
-      );
-    } finally {
-      await stopAll(owner, good, other);
-    }
-  });
+  test(
+    'channel: a worker of the wanted type applies and joins; the wrong type does not',
+    { timeout: 150000 },
+    async () => {
+      const channel = { name: 'jobs' };
+      const owner = await startNode('ch-owner', { channel });
+      const boot = { bootstrap: [dialAddr(owner)] };
+      const good = await startNode('ch-good', { channel, network: boot });
+      const other = await startNode('ch-other', { channel, network: boot });
+      try {
+        good.work({ types: ['translate'], handler: mock({ output: 'bonjour' }) });
+        other.work({ types: ['code'], handler: mock() });
+        // An entry written while peers are still connecting is sometimes dropped by a new peer's sync.
+        // The node re-announces its heads every 15 seconds, so the solicitation can take that long.
+        await until(() => owner.peer.ipfs.libp2p.getPeers().length >= 2, 20000, 'peers connect');
+        await owner.openWorkingGroup({
+          id: 'wg2',
+          network: 'private',
+          solicit: { title: 'translate', worker_types: ['translate'], max_workers: 1 },
+        });
+        await until(() => good.workingGroups().some((g) => g.id === 'wg2'), 75000, 'good worker joins');
+        await owner.post({ task_id: 'tr1', worker_type: 'translate', payload: {} }, { group: 'wg2' });
+        const r = await owner.waitForResult('tr1', { group: 'wg2', timeoutMs: 30000 });
+        assert.equal(r.text, 'bonjour');
+        assert.equal(other.workingGroups().length, 0);
+        assert.equal(
+          owner.solicitations().some((s) => s.applications.some((a: any) => a.applicant === other.myId)),
+          false,
+          'a worker of the wrong type applied',
+        );
+      } finally {
+        await stopAll(owner, good, other);
+      }
+    },
+  );
 });

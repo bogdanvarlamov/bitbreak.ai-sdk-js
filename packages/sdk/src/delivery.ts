@@ -61,7 +61,9 @@ export function normalizeDelivery(
     confirm_by: spec.confirm_by || null,
     expect: spec.expect && typeof spec.expect === 'object' ? spec.expect : null,
     max_inline_bytes:
-      Number.isFinite(spec.max_inline_bytes) && spec.max_inline_bytes > 0 ? spec.max_inline_bytes : DEFAULT_INLINE_MAX_BYTES,
+      Number.isFinite(spec.max_inline_bytes) && spec.max_inline_bytes > 0
+        ? spec.max_inline_bytes
+        : DEFAULT_INLINE_MAX_BYTES,
   };
 }
 
@@ -110,7 +112,8 @@ export interface DeliverContext {
 async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array, password: string) {
   try {
     const got = Buffer.from(await getBytes(ipfs, cid, { password }));
-    if (!got.equals(Buffer.from(expected))) return { ok: false, error: 'round-trip mismatch: fetched bytes differ from what was written' };
+    if (!got.equals(Buffer.from(expected)))
+      return { ok: false, error: 'round-trip mismatch: fetched bytes differ from what was written' };
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: `round-trip read failed: ${err.message}` };
@@ -123,7 +126,9 @@ export async function deliver(
   out: Output,
   ctx: DeliverContext,
 ): Promise<DeliveryOutcome> {
-  const spec = normalizeDelivery(task.delivery_spec !== undefined ? task.delivery_spec : task.delivery, { warn: ctx.warn });
+  const spec = normalizeDelivery(task.delivery_spec !== undefined ? task.delivery_spec : task.delivery, {
+    warn: ctx.warn,
+  });
   const warnings: string[] = [];
 
   let primary: string = spec.method === 'none' ? 'none' : MIRROR_ONLY.has(spec.method) ? 'auto' : spec.method;
@@ -164,7 +169,11 @@ export async function deliver(
   }
 
   if (MIRROR_ONLY.has(spec.method)) {
-    const mirror: NonNullable<DeliveryOutcome['mirror']> = { method: spec.method, ok: false, retrievable_by_peers: false };
+    const mirror: NonNullable<DeliveryOutcome['mirror']> = {
+      method: spec.method,
+      ok: false,
+      retrievable_by_peers: false,
+    };
     if (spec.method === 'local') {
       try {
         fs.mkdirSync(ctx.outputDir, { recursive: true });
@@ -180,7 +189,10 @@ export async function deliver(
       mirror.error = `${spec.method} mirroring is not implemented`;
     }
     res.mirror = mirror;
-    if (!mirror.ok) warnings.push(`"${spec.method}" mirror failed: ${mirror.error}; the primary artifact (${res.method}) was still delivered`);
+    if (!mirror.ok)
+      warnings.push(
+        `"${spec.method}" mirror failed: ${mirror.error}; the primary artifact (${res.method}) was still delivered`,
+      );
   }
   if (warnings.length) res.warnings = warnings;
   return res;

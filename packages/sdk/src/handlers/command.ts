@@ -38,11 +38,16 @@ export function parseJsonResult(raw: string, source: string) {
   try {
     j = JSON.parse(raw);
   } catch (e: any) {
-    throw new Error(`${source} did not return valid JSON: ${e.message}`);
+    throw new Error(`${source} did not return valid JSON: ${e.message}`, { cause: e });
   }
-  if (typeof j?.output === 'string') return { output: j.output, contentType: j.contentType || 'text/plain', meta: j.meta };
+  if (typeof j?.output === 'string')
+    return { output: j.output, contentType: j.contentType || 'text/plain', meta: j.meta };
   if (typeof j?.output_base64 === 'string') {
-    return { output: new Uint8Array(Buffer.from(j.output_base64, 'base64')), contentType: j.contentType || 'application/octet-stream', meta: j.meta };
+    return {
+      output: new Uint8Array(Buffer.from(j.output_base64, 'base64')),
+      contentType: j.contentType || 'application/octet-stream',
+      meta: j.meta,
+    };
   }
   throw new Error(`${source} returned JSON without "output" or "output_base64"`);
 }
@@ -87,7 +92,11 @@ export function command(options: CommandOptions): Handler {
       child.on('close', (code) => {
         finish(() => {
           if (code !== 0) {
-            reject(new Error(`command "${options.cmd}" exited with code ${code}: ${err.trim().slice(-1000) || '(no stderr)'}`));
+            reject(
+              new Error(
+                `command "${options.cmd}" exited with code ${code}: ${err.trim().slice(-1000) || '(no stderr)'}`,
+              ),
+            );
             return;
           }
           const bytes = Buffer.concat(out);

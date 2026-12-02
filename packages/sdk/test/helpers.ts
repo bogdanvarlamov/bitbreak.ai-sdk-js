@@ -49,7 +49,11 @@ export async function startNode(name: string, extra: Partial<NodeOptions> = {}, 
   return createNode(fastOptions(dataDir || (await tmpDir(name)), extra, name));
 }
 
-export async function until<T>(fn: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 30000, what = 'condition'): Promise<T> {
+export async function until<T>(
+  fn: () => T | undefined | false | Promise<T | undefined | false>,
+  timeoutMs = 30000,
+  what = 'condition',
+): Promise<T> {
   const start = Date.now();
   for (;;) {
     const v = await fn();

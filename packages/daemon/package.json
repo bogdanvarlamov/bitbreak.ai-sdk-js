@@ -4,17 +4,37 @@
   "description": "bitbreak.ai node daemon, local control API and the bitbreak CLI",
   "license": "MIT",
   "type": "module",
-  "repository": { "type": "git", "url": "git+https://github.com/bogdanvarlamov/bitbreak.ai-sdk-js.git", "directory": "packages/daemon" },
-  "engines": { "node": ">=20" },
-  "publishConfig": { "access": "public", "provenance": true },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bogdanvarlamov/bitbreak.ai-sdk-js.git",
+    "directory": "packages/daemon"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "bin": { "bitbreak": "./dist/cli.js" },
+  "bin": {
+    "bitbreak": "./dist/cli.js"
+  },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
     "./package.json": "./package.json"
   },
-  "files": ["dist/**/*.js", "dist/**/*.d.ts", "openapi.yaml", "README.md", "LICENSE"],
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "openapi.yaml",
+    "README.md",
+    "LICENSE"
+  ],
   "dependencies": {
     "@bitbreak/sdk": "0.0.0"
   }

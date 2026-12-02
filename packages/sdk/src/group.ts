@@ -10,7 +10,16 @@ import type { Logger, ResolvedOptions } from './options.js';
 import { buildPlanEvent, nextPlanAction } from './plan.js';
 import { buildTaskEvent } from './queue.js';
 import { buildReceipt, fetchArtifact, loadResult, retainAccepted, validateResult } from './receipt.js';
-import { applyEntry, effectiveMaxAttempts, evaluateTask, newGroupState, parseLogEntry, rebuildState, receiptAuthority, shortId } from './state.js';
+import {
+  applyEntry,
+  effectiveMaxAttempts,
+  evaluateTask,
+  newGroupState,
+  parseLogEntry,
+  rebuildState,
+  receiptAuthority,
+  shortId,
+} from './state.js';
 import type { AcceptedResult, Check, GroupState, PlanDef, TaskDef, TaskState } from './types.js';
 
 export interface WorkerRegistration extends Required<Omit<WorkOptions, 'handler'>> {
@@ -124,12 +133,18 @@ export class GroupRuntime {
   async init() {
     this.access = await writeAccessInfo(this.db, this.peer.orbitdb);
     const first = await this.refresh();
-    this.log('info', `📚 replayed ${this.state.size} task(s) from ${first.entries} log entr${first.entries === 1 ? 'y' : 'ies'}`);
+    this.log(
+      'info',
+      `📚 replayed ${this.state.size} task(s) from ${first.entries} log entr${first.entries === 1 ? 'y' : 'ies'}`,
+    );
     if (first.undecoded > 0) this.log('warn', `⚠️  ${first.undecoded} log entries were not understood as task events`);
     this.db.events.on('update', (entry: any) => {
       const evt = parseLogEntry(entry);
       if (evt?.task_id && (evt.type !== 'task_heartbeat' || this.ctx.opts.verbose)) {
-        this.log('debug', `📨 ${evt.type} for task ${evt.task_id}${evt.worker_id ? ` by ${shortId(evt.worker_id)}` : ''}`);
+        this.log(
+          'debug',
+          `📨 ${evt.type} for task ${evt.task_id}${evt.worker_id ? ` by ${shortId(evt.worker_id)}` : ''}`,
+        );
       }
       this.scheduleRefresh();
     });
@@ -198,7 +213,8 @@ export class GroupRuntime {
   async post(def: TaskDef, accept?: AcceptFn) {
     const { event, warnings } = buildTaskEvent(def, { group: this.name, requesterId: this.requesterId() });
     for (const w of warnings) this.log('warn', `⚠️  ${w}`);
-    if (this.state.get(event.task_id)?.payload != null) throw new Error(`task_id "${event.task_id}" already exists in this group; use a new id`);
+    if (this.state.get(event.task_id)?.payload != null)
+      throw new Error(`task_id "${event.task_id}" already exists in this group; use a new id`);
     if (accept) this.ctx.acceptFns.set(`task:${event.task_id}`, accept);
     await this.append(event);
     this.log('info', `📥 queued task ${event.task_id} (requester ${shortId(event.requester_id)})`);
@@ -218,7 +234,8 @@ export class GroupRuntime {
   }
 
   async grant(ids: string[]) {
-    if (!this.access.isAdmin) throw new Error(`only an admin can grant write access; this node (${shortId(this.access.me)}) is not one`);
+    if (!this.access.isAdmin)
+      throw new Error(`only an admin can grant write access; this node (${shortId(this.access.me)}) is not one`);
     for (const id of ids) {
       if (typeof id !== 'string' || !/^[0-9a-f]{66}$/i.test(id)) {
         throw new Error(`"${id}" is not a write identity (66 hex characters)`);
@@ -239,7 +256,10 @@ export class GroupRuntime {
     if (mode === 'admins' && this.access.mode !== 'admin' && !t.explicit) {
       if (!this.warnedOpenTrust) {
         this.warnedOpenTrust = true;
-        this.log('warn', '⚠️  open group: this node accepts tasks from anyone who can write. Set trust.requesters to restrict it.');
+        this.log(
+          'warn',
+          '⚠️  open group: this node accepts tasks from anyone who can write. Set trust.requesters to restrict it.',
+        );
       }
       mode = 'any';
     }
@@ -255,7 +275,11 @@ export class GroupRuntime {
         if (this.cfg.trustOwner) allowed.add(this.cfg.trustOwner);
         const ok = Boolean(author && allowed.has(author));
         this.trustCache.set(task.task_id, ok);
-        if (!ok) this.log('info', `⏭️  task ${task.task_id} skipped: posted by ${shortId(author)}, who is not in trust.requesters`);
+        if (!ok)
+          this.log(
+            'info',
+            `⏭️  task ${task.task_id} skipped: posted by ${shortId(author)}, who is not in trust.requesters`,
+          );
         else this.scan();
       })
       .catch((e) => {
@@ -308,7 +332,8 @@ export class GroupRuntime {
     const inputs: Record<string, AcceptedResult> = {};
     for (const dep of task.needs || []) {
       const d = this.state.get(dep);
-      if (!d || d.status !== 'acknowledged') throw new Error(`input "${dep}" is not accepted (${d?.status || 'unknown'})`);
+      if (!d || d.status !== 'acknowledged')
+        throw new Error(`input "${dep}" is not accepted (${d?.status || 'unknown'})`);
       inputs[dep] = await this.getAccepted(dep);
     }
     return inputs;
@@ -318,7 +343,8 @@ export class GroupRuntime {
   async getAccepted(taskId: string, { requireAccepted = true } = {}): Promise<AcceptedResult> {
     const t = this.state.get(taskId);
     if (!t) throw new Error(`no task "${taskId}" in group ${this.name}`);
-    if (requireAccepted && t.status !== 'acknowledged') throw new Error(`task "${taskId}" is ${t.status}, not accepted`);
+    if (requireAccepted && t.status !== 'acknowledged')
+      throw new Error(`task "${taskId}" is ${t.status}, not accepted`);
     if (!t.result_cid) throw new Error(`task "${taskId}" has no result yet`);
     await this.dialProducer(t);
     const record = await loadResult(this.ipfs, t, { password: this.password });
@@ -382,7 +408,8 @@ export class GroupRuntime {
         lease = await this.heartbeat(taskId);
       } catch (e: any) {
         this.log('warn', `heartbeat failed for ${taskId}: ${e.message}`);
-        if (Date.now() > lease) abort.abort(new Error(`lease on task ${taskId} expired: heartbeats could not be written`));
+        if (Date.now() > lease)
+          abort.abort(new Error(`lease on task ${taskId} expired: heartbeats could not be written`));
       }
     }, this.ctx.opts.heartbeatMs);
     try {
@@ -414,11 +441,16 @@ export class GroupRuntime {
       throw new Error(`handler returned empty output (finish_reason=${result.finishReason ?? 'n/a'})`);
     }
     if (out.bytes.length > this.ctx.opts.maxOutputBytes) {
-      throw new Error(`output is ${out.bytes.length} bytes, over the limit of ${this.ctx.opts.maxOutputBytes} bytes (maxOutputBytes)`);
+      throw new Error(
+        `output is ${out.bytes.length} bytes, over the limit of ${this.ctx.opts.maxOutputBytes} bytes (maxOutputBytes)`,
+      );
     }
     const current = this.state.get(taskId);
     if (current && settledStatuses.has(current.status)) {
-      this.log('info', `ℹ️  task ${taskId} was already ${current.status} by another worker; delivering ours as a duplicate`);
+      this.log(
+        'info',
+        `ℹ️  task ${taskId} was already ${current.status} by another worker; delivering ours as a duplicate`,
+      );
     }
     const delivery = await deliver(task, out, {
       ipfs: this.ipfs,
@@ -473,9 +505,14 @@ export class GroupRuntime {
     this.log('error', `❌ task ${taskId} failed: ${error}`);
     const attempts = this.state.get(taskId)?.claims?.length || 0;
     const cap = effectiveMaxAttempts(task, this.ctx.opts.maxAttempts);
-    await this.append({ type: 'task_failed', task_id: taskId, worker_id: this.ctx.myId, error, attempts_used: attempts, max_attempts: cap }).catch(
-      (e) => this.log('error', `could not record failure: ${e.message}`),
-    );
+    await this.append({
+      type: 'task_failed',
+      task_id: taskId,
+      worker_id: this.ctx.myId,
+      error,
+      attempts_used: attempts,
+      max_attempts: cap,
+    }).catch((e) => this.log('error', `could not record failure: ${e.message}`));
     this.ctx.activity({ kind: 'failed', group: this.name, task_id: taskId, detail: error });
     if (cap > 0 && attempts >= cap) {
       this.log('error', `⛔ task ${taskId} reached the attempt cap (${attempts}/${cap}) and will not be retried`);
@@ -490,7 +527,13 @@ export class GroupRuntime {
     const out: TaskState[] = [];
     for (const task of this.state.values()) {
       if (this.inFlight.has(task.task_id)) continue;
-      const { action } = evaluateTask(task, { myTypes: types, myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, now, maxAttempts: this.ctx.opts.maxAttempts });
+      const { action } = evaluateTask(task, {
+        myTypes: types,
+        myId: this.ctx.myId,
+        requesterId: this.ctx.opts.requesterId,
+        now,
+        maxAttempts: this.ctx.opts.maxAttempts,
+      });
       if (action !== 'claim') continue;
       if (this.inputsReady(task)) continue;
       if (this.trusted(task) !== true) continue;
@@ -504,8 +547,16 @@ export class GroupRuntime {
     const task = this.state.get(taskId);
     if (!task) throw new Error(`no task "${taskId}"`);
     if (!this.claimable(types).some((t) => t.task_id === taskId)) {
-      const { reason } = evaluateTask(task, { myTypes: types, myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, now: Date.now(), maxAttempts: this.ctx.opts.maxAttempts });
-      throw new Error(`task "${taskId}" cannot be claimed: ${this.inputsReady(task) || (this.trusted(task) === false ? 'not posted by a trusted requester' : reason)}`);
+      const { reason } = evaluateTask(task, {
+        myTypes: types,
+        myId: this.ctx.myId,
+        requesterId: this.ctx.opts.requesterId,
+        now: Date.now(),
+        maxAttempts: this.ctx.opts.maxAttempts,
+      });
+      throw new Error(
+        `task "${taskId}" cannot be claimed: ${this.inputsReady(task) || (this.trusted(task) === false ? 'not posted by a trusted requester' : reason)}`,
+      );
     }
     this.inFlight.add(taskId);
     try {
@@ -579,7 +630,11 @@ export class GroupRuntime {
     if (this.receiptsInFlight.has(taskId)) return;
     this.receiptsInFlight.add(taskId);
     try {
-      const auth = receiptAuthority(task, { myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, myTypes: this.myTypes() });
+      const auth = receiptAuthority(task, {
+        myId: this.ctx.myId,
+        requesterId: this.ctx.opts.requesterId,
+        myTypes: this.myTypes(),
+      });
       if (!auth.ok) {
         this.log('info', `⏭️  receipt for task ${taskId} not taken: ${auth.reason}`);
         return;
@@ -587,7 +642,16 @@ export class GroupRuntime {
       const base = { task, by: this.ctx.myId, role: auth.role, delegated_to: auth.delegated_to };
       const reject = async (checks: Check[], reason?: string, retry = true) => {
         await this.append(buildReceipt({ ...base, checks, accept: false, reason, retry }));
-        this.log('info', `❌ task ${taskId} REJECTED as ${auth.role}: ${reason || checks.filter((c) => !c.ok).map((c) => c.name).join(', ')}`);
+        this.log(
+          'info',
+          `❌ task ${taskId} REJECTED as ${auth.role}: ${
+            reason ||
+            checks
+              .filter((c) => !c.ok)
+              .map((c) => c.name)
+              .join(', ')
+          }`,
+        );
         this.ctx.activity({ kind: 'rejected', group: this.name, task_id: taskId, detail: reason });
       };
       if (!task.result_cid) return reject([{ name: 'result_pointer', ok: false, detail: 'no result_cid' }]);
@@ -603,7 +667,9 @@ export class GroupRuntime {
       let blocking = checks.filter((c) => !c.ok && c.blocking !== false);
 
       // The requester's own acceptance function, after the built-in checks.
-      const fn = this.ctx.acceptFns.get(`task:${taskId}`) || (task.plan_id ? this.ctx.acceptFns.get(`plan:${task.plan_id}`) : undefined);
+      const fn =
+        this.ctx.acceptFns.get(`task:${taskId}`) ||
+        (task.plan_id ? this.ctx.acceptFns.get(`plan:${task.plan_id}`) : undefined);
       let retry = true;
       let reason: string | undefined;
       if (!blocking.length && fn && (auth.role === 'requester' || auth.role === 'self')) {
@@ -624,7 +690,12 @@ export class GroupRuntime {
           verdict = { ok: false, reason: `accept function threw: ${e.message}` };
         }
         const v = typeof verdict === 'boolean' ? { ok: verdict } : verdict;
-        checks.push({ name: 'accept_fn', ok: Boolean(v.ok), detail: v.reason || (v.ok ? 'accepted' : 'rejected'), blocking: true });
+        checks.push({
+          name: 'accept_fn',
+          ok: Boolean(v.ok),
+          detail: v.reason || (v.ok ? 'accepted' : 'rejected'),
+          blocking: true,
+        });
         if (!v.ok) {
           retry = v.retry !== false;
           reason = `accept function: ${v.reason || 'rejected'}`;
@@ -634,7 +705,10 @@ export class GroupRuntime {
       if (blocking.length) return reject(checks, reason, retry);
       checks.push(...(await retainAccepted(this.ipfs, task, task.delivery)));
       await this.append(buildReceipt({ ...base, checks, accept: true }));
-      this.log('info', `📬 task ${taskId} RECEIVED as ${auth.role}${auth.delegated_to ? ` (${auth.delegated_to})` : ''}`);
+      this.log(
+        'info',
+        `📬 task ${taskId} RECEIVED as ${auth.role}${auth.delegated_to ? ` (${auth.delegated_to})` : ''}`,
+      );
       this.ctx.activity({ kind: 'received', group: this.name, task_id: taskId });
       this.scan();
     } finally {
@@ -643,21 +717,49 @@ export class GroupRuntime {
   }
 
   /** Accept or reject a delivered result by hand. */
-  async receiveManually(taskId: string, { accept, reason, retry = true }: { accept: boolean; reason?: string; retry?: boolean }) {
+  async receiveManually(
+    taskId: string,
+    { accept, reason, retry = true }: { accept: boolean; reason?: string; retry?: boolean },
+  ) {
     const task = this.state.get(taskId);
     if (!task) throw new Error(`no task "${taskId}"`);
-    const auth = receiptAuthority(task, { myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, myTypes: this.myTypes() });
+    const auth = receiptAuthority(task, {
+      myId: this.ctx.myId,
+      requesterId: this.ctx.opts.requesterId,
+      myTypes: this.myTypes(),
+    });
     if (!auth.ok) throw new Error(auth.reason);
-    const checks: Check[] = [{ name: 'manual', ok: accept, detail: reason || (accept ? 'accepted by hand' : 'rejected by hand'), blocking: true }];
+    const checks: Check[] = [
+      {
+        name: 'manual',
+        ok: accept,
+        detail: reason || (accept ? 'accepted by hand' : 'rejected by hand'),
+        blocking: true,
+      },
+    ];
     if (accept) checks.push(...(await retainAccepted(this.ipfs, task, task.delivery)));
-    await this.append(buildReceipt({ task, checks, by: this.ctx.myId, role: auth.role, delegated_to: (auth as any).delegated_to, accept, reason, retry }));
+    await this.append(
+      buildReceipt({
+        task,
+        checks,
+        by: this.ctx.myId,
+        role: auth.role,
+        delegated_to: (auth as any).delegated_to,
+        accept,
+        reason,
+        retry,
+      }),
+    );
     this.ctx.activity({ kind: accept ? 'received' : 'rejected', group: this.name, task_id: taskId, detail: reason });
   }
 
   // ---- plans and the scan ----------------------------------------------------------------
 
   private isMine(requester: string | null | undefined) {
-    return Boolean(requester && (requester === this.ctx.myId || (this.ctx.opts.requesterId && requester === this.ctx.opts.requesterId)));
+    return Boolean(
+      requester &&
+      (requester === this.ctx.myId || (this.ctx.opts.requesterId && requester === this.ctx.opts.requesterId)),
+    );
   }
 
   private async advancePlan(plan: any) {
@@ -668,13 +770,20 @@ export class GroupRuntime {
         const defs = plan.waves[next.wave - 1];
         let queued = 0;
         for (const def of defs) {
-          const { event } = buildTaskEvent(def, { group: this.name, requesterId: plan.requester_id || this.requesterId(), plan: { plan_id: plan.plan_id, wave: next.wave } });
+          const { event } = buildTaskEvent(def, {
+            group: this.name,
+            requesterId: plan.requester_id || this.requesterId(),
+            plan: { plan_id: plan.plan_id, wave: next.wave },
+          });
           if (this.state.get(event.task_id)?.payload != null) continue;
           await this.append(event);
           queued++;
         }
         await this.append({ type: 'plan_wave_released', plan_id: plan.plan_id, wave: next.wave, ts: Date.now() });
-        this.log('info', `🌊 plan ${plan.plan_id}: wave ${next.wave}/${plan.waves.length} released (${queued} task(s) in parallel)`);
+        this.log(
+          'info',
+          `🌊 plan ${plan.plan_id}: wave ${next.wave}/${plan.waves.length} released (${queued} task(s) in parallel)`,
+        );
         this.ctx.activity({ kind: 'plan_wave_released', group: this.name, plan_id: plan.plan_id, wave: next.wave });
         this.scan();
       } else if (next.action === 'complete') {
@@ -686,7 +795,13 @@ export class GroupRuntime {
         if (this.loggedPlans.get(plan.plan_id) !== msg) {
           this.loggedPlans.set(plan.plan_id, msg);
           this.log('error', msg);
-          this.ctx.activity({ kind: 'plan_blocked', group: this.name, plan_id: plan.plan_id, wave: next.wave, detail: next.stuck.join(', ') });
+          this.ctx.activity({
+            kind: 'plan_blocked',
+            group: this.name,
+            plan_id: plan.plan_id,
+            wave: next.wave,
+            detail: next.stuck.join(', '),
+          });
         }
       }
     } finally {
@@ -716,7 +831,13 @@ export class GroupRuntime {
       // A task this node is working on can still be delivered by another worker, and then
       // this node may owe the receipt.
       if (this.inFlight.has(task.task_id) && task.status !== 'completed') continue;
-      let { action, reason } = evaluateTask(task, { myTypes, myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, now, maxAttempts: this.ctx.opts.maxAttempts });
+      let { action, reason } = evaluateTask(task, {
+        myTypes,
+        myId: this.ctx.myId,
+        requesterId: this.ctx.opts.requesterId,
+        now,
+        maxAttempts: this.ctx.opts.maxAttempts,
+      });
       if (action === 'claim' && !this.cfg.executes) {
         action = 'skip';
         reason = 'waiting for a worker (this node does not execute tasks)';

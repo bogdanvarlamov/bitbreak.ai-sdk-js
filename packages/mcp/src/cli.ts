@@ -16,7 +16,12 @@ worker tool is called without them. Binary results are written to --files-dir
 export async function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
-    options: { 'data-dir': { type: 'string' }, types: { type: 'string' }, 'files-dir': { type: 'string' }, help: { type: 'boolean' } },
+    options: {
+      'data-dir': { type: 'string' },
+      types: { type: 'string' },
+      'files-dir': { type: 'string' },
+      help: { type: 'boolean' },
+    },
   });
   if (values.help) {
     console.error(HELP);

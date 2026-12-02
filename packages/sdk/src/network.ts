@@ -67,7 +67,10 @@ export async function createPeer(config: PeerConfig): Promise<Peer> {
   // subset would silently drop services that other default components require.
   const libp2p: any = libp2pDefaults({ privateKey });
   libp2p.services.pubsub = gossipsub({ allowPublishToZeroTopicPeers: true });
-  libp2p.addresses.listen = [`/ip4/${net.listenHost}/tcp/${net.tcpPort}`, `/ip4/${net.listenHost}/tcp/${net.wsPort}/ws`];
+  libp2p.addresses.listen = [
+    `/ip4/${net.listenHost}/tcp/${net.tcpPort}`,
+    `/ip4/${net.listenHost}/tcp/${net.wsPort}/ws`,
+  ];
 
   const isPrivate = net.mode === 'private' || Boolean(net.swarmKey);
   if (isPrivate) libp2p.peerDiscovery = net.mdns ? [mdns()] : [];
@@ -119,8 +122,9 @@ async function finishPeer(ipfs: any, blockstore: any, config: PeerConfig): Promi
 
 /** Open one group's log. Starts DHT rendezvous for public groups. */
 export async function openGroupDb(peer: Peer, g: GroupDbConfig): Promise<any> {
-  const { orbitdb, ipfs, config } = peer;
-  if (!['admin', 'open'].includes(g.writeAccess)) throw new Error(`write access must be "admin" or "open", not "${g.writeAccess}"`);
+  const { orbitdb, config } = peer;
+  if (!['admin', 'open'].includes(g.writeAccess))
+    throw new Error(`write access must be "admin" or "open", not "${g.writeAccess}"`);
   const byAddress = Boolean(g.dbAddress);
   const target = g.dbAddress || `queue-${g.group}`;
   const openOptions: any = {};
@@ -135,7 +139,10 @@ export async function openGroupDb(peer: Peer, g: GroupDbConfig): Promise<any> {
   // group's own controller is loaded from its manifest and these options are ignored.
   if (!byAddress) {
     if (g.writeAccess === 'open') openOptions.AccessController = IPFSAccessController({ write: ['*'] });
-    else openOptions.AccessController = OrbitDBAccessController({ write: g.admins?.length ? g.admins : [orbitdb.identity.id] });
+    else
+      openOptions.AccessController = OrbitDBAccessController({
+        write: g.admins?.length ? g.admins : [orbitdb.identity.id],
+      });
   }
   const db = await orbitdb.open(target, openOptions);
   const net = config.network;
@@ -181,7 +188,8 @@ export async function writeAccessInfo(db: any, orbitdb: any): Promise<AccessInfo
 // Revocation is deliberately not offered: OrbitDBAccessController re-checks every entry against
 // the current list, so revoking a writer who already wrote breaks sync for the whole group.
 export async function grantWrite(db: any, identityId: string) {
-  if (db.access.type !== 'orbitdb') throw new Error('this group has no admin-controlled access list (write access is open)');
+  if (db.access.type !== 'orbitdb')
+    throw new Error('this group has no admin-controlled access list (write access is open)');
   await db.access.grant('write', identityId);
 }
 
@@ -206,7 +214,9 @@ function startRendezvous(peer: Peer, db: any) {
         const id = prov.id.toString();
         if (id === self || ipfs.libp2p.getPeers().some((p: any) => p.toString() === id)) continue;
         try {
-          await ipfs.libp2p.dial(prov.multiaddrs?.length ? prov.multiaddrs : prov.id, { signal: AbortSignal.timeout(10000) });
+          await ipfs.libp2p.dial(prov.multiaddrs?.length ? prov.multiaddrs : prov.id, {
+            signal: AbortSignal.timeout(10000),
+          });
           config.logger.info(`🧭 rendezvous: connected to group peer ${id.slice(0, 6)}…${id.slice(-4)}`);
         } catch {
           try {

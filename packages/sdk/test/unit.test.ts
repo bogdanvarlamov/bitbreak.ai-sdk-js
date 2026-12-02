@@ -17,7 +17,13 @@ import type { GroupState } from '../src/types.js';
 const ctx = { group: 'g', requesterId: 'REQ' };
 const queued = (id: string, extra: any = {}) => buildTaskEvent({ task_id: id, payload: { p: 1 }, ...extra }, ctx).event;
 const apply = (s: GroupState, ...evts: any[]) => evts.forEach((e) => applyEntry(s, { value: e }));
-const claim = (id: string, w: string, lease: number) => ({ type: 'task_claimed', task_id: id, worker_id: w, worker_type: 'generic', lease_expires: lease });
+const claim = (id: string, w: string, lease: number) => ({
+  type: 'task_claimed',
+  task_id: id,
+  worker_id: w,
+  worker_type: 'generic',
+  lease_expires: lease,
+});
 const now = Date.now();
 const evalCtx = (myId = 'W1', myTypes = ['generic']) => ({ myId, myTypes, now, maxAttempts: 3 });
 
@@ -27,7 +33,13 @@ test('replay: queued, claimed, completed, received', () => {
   assert.equal(s.get('t1')!.status, 'queued');
   apply(s, claim('t1', 'W1', now + 1000));
   assert.equal(s.get('t1')!.status, 'claimed');
-  apply(s, { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C1', delivery: { method: 'inline' } });
+  apply(s, {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C1',
+    delivery: { method: 'inline' },
+  });
   assert.equal(s.get('t1')!.status, 'completed');
   apply(s, { type: 'result_received', task_id: 't1', by: 'REQ', role: 'requester', result_cid: 'C1', checks: [] });
   assert.equal(s.get('t1')!.status, 'acknowledged');
@@ -35,7 +47,13 @@ test('replay: queued, claimed, completed, received', () => {
 
 test('replay is monotonic: a late claim or failure does not undo a delivery', () => {
   const s = newGroupState();
-  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C1', delivery: {} });
+  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C1',
+    delivery: {},
+  });
   apply(s, claim('t1', 'W2', now + 1000), { type: 'task_failed', task_id: 't1', worker_id: 'W2', error: 'x' });
   assert.equal(s.get('t1')!.status, 'completed');
   assert.equal(s.get('t1')!.result_cid, 'C1');
@@ -53,19 +71,55 @@ test('first task_queued wins', () => {
 
 test('a verdict about an older delivery changes nothing', () => {
   const s = newGroupState();
-  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C1', delivery: {} });
+  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C1',
+    delivery: {},
+  });
   apply(s, { type: 'result_received', task_id: 't1', by: 'REQ', role: 'requester', result_cid: 'OTHER', checks: [] });
   assert.equal(s.get('t1')!.status, 'completed');
 });
 
 test('rejection with retry reopens; without retry ends the task', () => {
   const s = newGroupState();
-  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C1', delivery: {} });
-  apply(s, { type: 'result_rejected', task_id: 't1', by: 'REQ', role: 'requester', result_cid: 'C1', checks: [], reason: 'bad', retry: true });
+  apply(s, queued('t1'), claim('t1', 'W1', now + 1000), {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C1',
+    delivery: {},
+  });
+  apply(s, {
+    type: 'result_rejected',
+    task_id: 't1',
+    by: 'REQ',
+    role: 'requester',
+    result_cid: 'C1',
+    checks: [],
+    reason: 'bad',
+    retry: true,
+  });
   assert.equal(s.get('t1')!.status, 'failed');
   assert.equal(evaluateTask(s.get('t1'), evalCtx()).action, 'claim');
-  apply(s, claim('t1', 'W1', now + 1000), { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C2', delivery: {} });
-  apply(s, { type: 'result_rejected', task_id: 't1', by: 'REQ', role: 'requester', result_cid: 'C2', checks: [], reason: 'bad', retry: false });
+  apply(s, claim('t1', 'W1', now + 1000), {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C2',
+    delivery: {},
+  });
+  apply(s, {
+    type: 'result_rejected',
+    task_id: 't1',
+    by: 'REQ',
+    role: 'requester',
+    result_cid: 'C2',
+    checks: [],
+    reason: 'bad',
+    retry: false,
+  });
   assert.equal(s.get('t1')!.status, 'rejected');
   assert.equal(evaluateTask(s.get('t1'), evalCtx()).action, 'skip');
 });
@@ -84,7 +138,8 @@ test('leases: a live lease held by another worker is skipped; an expired one is 
 test('attempt cap: worker ceiling and the task budget, lower wins', () => {
   const s = newGroupState();
   apply(s, queued('t1', { max_attempts: 2 }));
-  for (let i = 0; i < 2; i++) apply(s, claim('t1', 'W1', now - 1), { type: 'task_failed', task_id: 't1', worker_id: 'W1', error: 'boom' });
+  for (let i = 0; i < 2; i++)
+    apply(s, claim('t1', 'W1', now - 1), { type: 'task_failed', task_id: 't1', worker_id: 'W1', error: 'boom' });
   const e = evaluateTask(s.get('t1'), evalCtx());
   assert.equal(e.action, 'skip');
   assert.match(e.reason, /attempt cap reached \(2\/2/);
@@ -108,13 +163,23 @@ test('task_released drops the claim so it does not count as an attempt', () => {
 
 test('receipt authority: requester, self, delegate, and producer refusal', () => {
   const s = newGroupState();
-  apply(s, queued('t1', { delivery: { confirm_by: 'reviewer' } }), { type: 'task_completed', task_id: 't1', worker_id: 'W1', result_cid: 'C', delivery: {} });
+  apply(s, queued('t1', { delivery: { confirm_by: 'reviewer' } }), {
+    type: 'task_completed',
+    task_id: 't1',
+    worker_id: 'W1',
+    result_cid: 'C',
+    delivery: {},
+  });
   const t = s.get('t1')!;
   assert.equal(receiptAuthority(t, { myId: 'REQ', myTypes: [] }).ok, true);
   const prod = receiptAuthority(t, { myId: 'W1', myTypes: ['reviewer'] });
   assert.equal(prod.ok, false);
   assert.match(prod.reason!, /producer cannot acknowledge/);
-  assert.deepEqual(receiptAuthority(t, { myId: 'R2', myTypes: ['reviewer'] }), { ok: true, role: 'delegate', delegated_to: 'reviewer' });
+  assert.deepEqual(receiptAuthority(t, { myId: 'R2', myTypes: ['reviewer'] }), {
+    ok: true,
+    role: 'delegate',
+    delegated_to: 'reviewer',
+  });
   assert.equal(receiptAuthority(t, { myId: 'X', myTypes: [] }).ok, false);
   const s2 = newGroupState();
   apply(s2, queued('t2'), { type: 'task_completed', task_id: 't2', worker_id: 'REQ', result_cid: 'C', delivery: {} });
@@ -125,39 +190,102 @@ test('receipt authority: requester, self, delegate, and producer refusal', () =>
 test('queue validation', () => {
   assert.throws(() => buildTaskEvent({ task_id: '', payload: 1 } as any, ctx), /task_id/);
   assert.throws(() => buildTaskEvent({ task_id: 'a', payload: 1, max_attempts: 0 }, ctx), /max_attempts/);
-  assert.throws(() => buildTaskEvent({ task_id: 'a', payload: 1, delivery: { method: 'ftp' as any } }, ctx), /not one of/);
-  assert.throws(() => buildTaskEvent({ task_id: 'a', payload: 1, needs: ['b'] }, ctx), /only allowed on tasks inside a plan/);
+  assert.throws(
+    () => buildTaskEvent({ task_id: 'a', payload: 1, delivery: { method: 'ftp' as any } }, ctx),
+    /not one of/,
+  );
+  assert.throws(
+    () => buildTaskEvent({ task_id: 'a', payload: 1, needs: ['b'] }, ctx),
+    /only allowed on tasks inside a plan/,
+  );
   const { warnings } = buildTaskEvent({ task_id: 'a', payload: 1, instructions: 'then commit it' }, ctx);
   assert.equal(warnings.length, 1);
 });
 
 test('plans: waves release in order, and a stuck task blocks the plan', () => {
   const s = newGroupState();
-  const plan = buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1 }, { task_id: 'b', payload: 1 }], { tasks: [{ task_id: 'c', payload: 1 }] }] }, ctx);
+  const plan = buildPlanEvent(
+    {
+      plan_id: 'p',
+      waves: [
+        [
+          { task_id: 'a', payload: 1 },
+          { task_id: 'b', payload: 1 },
+        ],
+        { tasks: [{ task_id: 'c', payload: 1 }] },
+      ],
+    },
+    ctx,
+  );
   apply(s, plan);
   const p = s.plans.get('p')!;
   assert.deepEqual(nextPlanAction(p, s), { action: 'release', wave: 1 });
   apply(s, queued('a', {}), queued('b', {}));
   assert.equal(nextPlanAction(p, s).action, 'wait');
-  apply(s, { type: 'task_completed', task_id: 'a', worker_id: 'W', result_cid: 'C', delivery: {} }, { type: 'result_received', task_id: 'a', result_cid: 'C', checks: [] });
+  apply(
+    s,
+    { type: 'task_completed', task_id: 'a', worker_id: 'W', result_cid: 'C', delivery: {} },
+    { type: 'result_received', task_id: 'a', result_cid: 'C', checks: [] },
+  );
   assert.equal(nextPlanAction(p, s).action, 'wait');
-  apply(s, { type: 'task_completed', task_id: 'b', worker_id: 'W', result_cid: 'C', delivery: {} }, { type: 'result_rejected', task_id: 'b', result_cid: 'C', checks: [], reason: 'no', retry: false });
+  apply(
+    s,
+    { type: 'task_completed', task_id: 'b', worker_id: 'W', result_cid: 'C', delivery: {} },
+    { type: 'result_rejected', task_id: 'b', result_cid: 'C', checks: [], reason: 'no', retry: false },
+  );
   assert.deepEqual(nextPlanAction(p, s), { action: 'blocked', wave: 1, stuck: ['b'] });
 });
 
 test('plans: needs must name tasks from earlier waves', () => {
-  const ok = buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1 }], [{ task_id: 'b', payload: 1, needs: ['a'] }]] }, ctx);
+  const ok = buildPlanEvent(
+    { plan_id: 'p', waves: [[{ task_id: 'a', payload: 1 }], [{ task_id: 'b', payload: 1, needs: ['a'] }]] },
+    ctx,
+  );
   assert.equal(ok.waves.length, 2);
   assert.throws(
-    () => buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1 }, { task_id: 'b', payload: 1, needs: ['a'] }]] }, ctx),
+    () =>
+      buildPlanEvent(
+        {
+          plan_id: 'p',
+          waves: [
+            [
+              { task_id: 'a', payload: 1 },
+              { task_id: 'b', payload: 1, needs: ['a'] },
+            ],
+          ],
+        },
+        ctx,
+      ),
     /earlier waves/,
   );
   assert.throws(
-    () => buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1, needs: ['b'] }], [{ task_id: 'b', payload: 1 }]] }, ctx),
+    () =>
+      buildPlanEvent(
+        { plan_id: 'p', waves: [[{ task_id: 'a', payload: 1, needs: ['b'] }], [{ task_id: 'b', payload: 1 }]] },
+        ctx,
+      ),
     /earlier waves/,
   );
-  assert.throws(() => buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1, needs: ['zzz'] }]] }, ctx), /not a task in plan/);
-  assert.throws(() => buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1 }, { task_id: 'a', payload: 1 }]] }, ctx), /appears twice/);
+  assert.throws(
+    () => buildPlanEvent({ plan_id: 'p', waves: [[{ task_id: 'a', payload: 1, needs: ['zzz'] }]] }, ctx),
+    /not a task in plan/,
+  );
+  assert.throws(
+    () =>
+      buildPlanEvent(
+        {
+          plan_id: 'p',
+          waves: [
+            [
+              { task_id: 'a', payload: 1 },
+              { task_id: 'a', payload: 1 },
+            ],
+          ],
+        },
+        ctx,
+      ),
+    /appears twice/,
+  );
 });
 
 // ---- storage, delivery and receipt with an in-memory blockstore ---------------------------
@@ -194,7 +322,14 @@ test('seal: only the recipient can open an invite', async () => {
   assert.throws(() => unseal(box, b.privateKey));
 });
 
-const dctx = (ipfs: any, extra: any = {}) => ({ ipfs, password: '', inlineMaxBytes: 32768, outputDir: '', warn: () => {}, ...extra });
+const dctx = (ipfs: any, extra: any = {}) => ({
+  ipfs,
+  password: '',
+  inlineMaxBytes: 32768,
+  outputDir: '',
+  warn: () => {},
+  ...extra,
+});
 
 test('delivery: small text inline, large text and binary to an IPFS block', async () => {
   const ipfs = memIpfs();
@@ -204,7 +339,11 @@ test('delivery: small text inline, large text and binary to an IPFS block', asyn
   assert.equal(big.method, 'ipfs');
   assert.equal(big.verified, true);
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-  const bin = await deliver({ task_id: 'c', delivery_spec: { method: 'inline' } }, toOutput(png, 'image/png'), dctx(ipfs));
+  const bin = await deliver(
+    { task_id: 'c', delivery_spec: { method: 'inline' } },
+    toOutput(png, 'image/png'),
+    dctx(ipfs),
+  );
   assert.equal(bin.method, 'ipfs');
   assert.equal(bin.content_type, 'image/png');
   const art = await fetchArtifact(ipfs, null, bin);
@@ -220,17 +359,32 @@ test('delivery: a failing mirror never fails the task', async () => {
   assert.equal(out.mirror!.ok, false);
   assert.equal(out.warnings!.length, 1);
   const dir = await tmpDir('mirror');
-  const loc = await deliver({ task_id: 'a', delivery_spec: { method: 'local' } }, toOutput('hi'), dctx(ipfs, { outputDir: dir }));
+  const loc = await deliver(
+    { task_id: 'a', delivery_spec: { method: 'local' } },
+    toOutput('hi'),
+    dctx(ipfs, { outputDir: dir }),
+  );
   assert.equal(loc.mirror!.ok, true);
 });
 
 test('validation: structural and expect checks; warnings are not blocking', () => {
-  const art = { ok: true, text: 'line one\nline two', bytes: new Uint8Array(17), contentType: 'text/plain', source: 'inline' };
-  const checks = validateResult({ finish_reason: 'stop' } as any, { method: 'inline', retrievable_by_peers: true, warnings: ['w'] }, art, {
-    min_chars: 5,
-    contains: 'two',
-    regex: '^line',
-  });
+  const art = {
+    ok: true,
+    text: 'line one\nline two',
+    bytes: new Uint8Array(17),
+    contentType: 'text/plain',
+    source: 'inline',
+  };
+  const checks = validateResult(
+    { finish_reason: 'stop' } as any,
+    { method: 'inline', retrievable_by_peers: true, warnings: ['w'] },
+    art,
+    {
+      min_chars: 5,
+      contains: 'two',
+      regex: '^line',
+    },
+  );
   assert.equal(checks.filter((c) => !c.ok && c.blocking !== false).length, 0);
   assert.equal(checks.find((c) => c.name === 'no_delivery_warnings')!.ok, false);
   const trunc = validateResult({ finish_reason: 'length' } as any, null, art);

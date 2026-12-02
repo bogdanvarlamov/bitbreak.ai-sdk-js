@@ -41,7 +41,9 @@ describe('openaiChat', () => {
   let base = '';
   const requests: any[] = [];
   // Scripted replies, consumed in order.
-  let replies: Array<(body: any) => { status?: number; json?: any; hang?: boolean }> = [];
+  type Reply = (body: any) => { status?: number; json?: any; hang?: boolean };
+  const okReply: Reply = () => ({ json: { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] } });
+  let replies: Reply[] = [];
   before(async () => {
     server = http.createServer((req, res) => {
       let data = '';
@@ -49,7 +51,7 @@ describe('openaiChat', () => {
       req.on('end', () => {
         const body = JSON.parse(data || '{}');
         requests.push({ headers: req.headers, body });
-        const r = (replies.shift() || (() => ({ json: { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] } })))(body);
+        const r = (replies.shift() || okReply)(body);
         if (r.hang) return;
         res.writeHead(r.status || 200, { 'content-type': 'application/json' });
         res.end(JSON.stringify(r.json ?? {}));
@@ -64,7 +66,11 @@ describe('openaiChat', () => {
   });
 
   test('a normal answer, with the system prompt and auth header', async () => {
-    replies = [() => ({ json: { choices: [{ message: { content: 'leaves fall' }, finish_reason: 'stop' }], usage: { total_tokens: 5 } } })];
+    replies = [
+      () => ({
+        json: { choices: [{ message: { content: 'leaves fall' }, finish_reason: 'stop' }], usage: { total_tokens: 5 } },
+      }),
+    ];
     const h = openaiChat({ baseUrl: base, apiKey: 'k', model: 'm', system: 'You write haiku.' });
     const r = await h(task(), ctx());
     assert.equal(r.output, 'leaves fall');
@@ -85,13 +91,18 @@ describe('openaiChat', () => {
   });
 
   test('reasoning-only answers fail', async () => {
-    replies = [() => ({ json: { choices: [{ message: { content: '', reasoning_content: 'hmm' }, finish_reason: 'stop' } ] } })];
+    replies = [
+      () => ({ json: { choices: [{ message: { content: '', reasoning_content: 'hmm' }, finish_reason: 'stop' }] } }),
+    ];
     await assert.rejects(openaiChat({ baseUrl: base, apiKey: 'k' })(task(), ctx()), /only reasoning content/);
   });
 
   test('HTTP errors name the endpoint and model', async () => {
     replies = [() => ({ status: 404, json: { error: 'model not found' } })];
-    await assert.rejects(openaiChat({ baseUrl: base, apiKey: 'k', model: 'nope' })(task(), ctx()), /404 .*model="nope"/);
+    await assert.rejects(
+      openaiChat({ baseUrl: base, apiKey: 'k', model: 'nope' })(task(), ctx()),
+      /404 .*model="nope"/,
+    );
   });
 
   test('a bad base URL is rejected up front', () => {
@@ -140,24 +151,34 @@ describe('command', () => {
   });
 
   test('a non-zero exit fails with the end of stderr', async () => {
-    await assert.rejects(command({ cmd: process.execPath, args: [path.join(dir, 'fail.mjs')] })(task(), ctx()), /code 3: model server down/);
+    await assert.rejects(
+      command({ cmd: process.execPath, args: [path.join(dir, 'fail.mjs')] })(task(), ctx()),
+      /code 3: model server down/,
+    );
   });
 
   const python = ['python', 'python3'].find((p) => spawnSync(p, ['--version']).status === 0);
-  test('a Python script returns a PNG over the inline limit through a real node', { skip: !python && 'python not found', timeout: 60000 }, async () => {
-    const n = await startNode('cmd-node');
-    try {
-      n.work({ types: ['image'], handler: command({ cmd: python!, args: [path.join(dir, 'png.py')], format: 'json' }) });
-      const r = await n.run({ task_id: 'img', worker_type: 'image', payload: {} }, { timeoutMs: 30000 });
-      assert.equal(r.contentType, 'image/png');
-      assert.equal(r.bytes.length, 40000);
-      assert.equal(r.text, null);
-      assert.equal(n.task('img')!.delivery!.method, 'ipfs');
-      assert.deepEqual(r.record.meta, { by: 'python' });
-    } finally {
-      await stopAll(n);
-    }
-  });
+  test(
+    'a Python script returns a PNG over the inline limit through a real node',
+    { skip: !python && 'python not found', timeout: 60000 },
+    async () => {
+      const n = await startNode('cmd-node');
+      try {
+        n.work({
+          types: ['image'],
+          handler: command({ cmd: python!, args: [path.join(dir, 'png.py')], format: 'json' }),
+        });
+        const r = await n.run({ task_id: 'img', worker_type: 'image', payload: {} }, { timeoutMs: 30000 });
+        assert.equal(r.contentType, 'image/png');
+        assert.equal(r.bytes.length, 40000);
+        assert.equal(r.text, null);
+        assert.equal(n.task('img')!.delivery!.method, 'ipfs');
+        assert.deepEqual(r.record.meta, { by: 'python' });
+      } finally {
+        await stopAll(n);
+      }
+    },
+  );
 });
 
 describe('http', () => {

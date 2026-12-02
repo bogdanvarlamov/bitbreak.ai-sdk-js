@@ -33,8 +33,12 @@ const files = ['packages/sdk/test', 'packages/daemon/test', 'packages/mcp/test',
   .filter((f) => !filter || f.includes(filter))
   .sort();
 
-const r = spawnSync(process.execPath, ['--import', 'tsx', '--test', '--test-force-exit', '--test-concurrency=2', ...files], {
-  stdio: 'inherit',
-  env,
-});
+const r = spawnSync(
+  process.execPath,
+  ['--import', 'tsx', '--test', '--test-force-exit', '--test-concurrency=2', ...files],
+  {
+    stdio: 'inherit',
+    env,
+  },
+);
 process.exit(r.status ?? 1);

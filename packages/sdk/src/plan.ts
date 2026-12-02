@@ -21,7 +21,8 @@ export interface PlanBuildContext {
 export function buildPlanEvent(planDef: PlanDef, ctx: PlanBuildContext): PlanQueuedEvent {
   if (!planDef || typeof planDef !== 'object') throw new Error('plan must be a JSON object');
   if (!planDef.plan_id) throw new Error('plan must include "plan_id"');
-  if (!Array.isArray(planDef.waves) || planDef.waves.length === 0) throw new Error('plan must include a non-empty "waves" array');
+  if (!Array.isArray(planDef.waves) || planDef.waves.length === 0)
+    throw new Error('plan must include a non-empty "waves" array');
   const planId = String(planDef.plan_id);
   if (ctx.state?.plans?.has(planId)) throw new Error(`plan_id "${planId}" already exists in this group; use a new id`);
 
@@ -31,9 +32,14 @@ export function buildPlanEvent(planDef: PlanDef, ctx: PlanBuildContext): PlanQue
     const tasks = Array.isArray(w) ? w : w?.tasks;
     if (!Array.isArray(tasks) || tasks.length === 0) throw new Error(`wave ${i + 1} has no tasks`);
     return tasks.map((t) => {
-      const { event } = buildTaskEvent(t, { group: ctx.group, requesterId: ctx.requesterId, plan: { plan_id: planId, wave: i + 1 } });
+      const { event } = buildTaskEvent(t, {
+        group: ctx.group,
+        requesterId: ctx.requesterId,
+        plan: { plan_id: planId, wave: i + 1 },
+      });
       if (seen.has(event.task_id)) throw new Error(`task_id "${event.task_id}" appears twice in plan "${planId}"`);
-      if (ctx.state?.get(event.task_id)?.payload != null) throw new Error(`task_id "${event.task_id}" already exists in this group`);
+      if (ctx.state?.get(event.task_id)?.payload != null)
+        throw new Error(`task_id "${event.task_id}" already exists in this group`);
       seen.add(event.task_id);
       waveOf.set(event.task_id, i + 1);
       return t;
@@ -46,7 +52,8 @@ export function buildPlanEvent(planDef: PlanDef, ctx: PlanBuildContext): PlanQue
     for (const t of tasks) {
       for (const dep of t.needs || []) {
         const w = waveOf.get(String(dep));
-        if (w === undefined) throw new Error(`task "${t.task_id}" needs "${dep}", which is not a task in plan "${planId}"`);
+        if (w === undefined)
+          throw new Error(`task "${t.task_id}" needs "${dep}", which is not a task in plan "${planId}"`);
         if (w >= i + 1) {
           throw new Error(
             `task "${t.task_id}" (wave ${i + 1}) needs "${dep}" (wave ${w}); needs may only name tasks from earlier waves`,

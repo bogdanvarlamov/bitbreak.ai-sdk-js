@@ -27,17 +27,20 @@ export function http(options: HttpOptions): Handler {
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ctx.signal]),
       });
     } catch (err: any) {
-      if (err?.name === 'TimeoutError') throw new Error(`request to ${options.url} timed out after ${timeoutMs}ms`);
-      throw new Error(`request to ${options.url} failed: ${err?.cause?.code || err?.message}`);
+      if (err?.name === 'TimeoutError')
+        throw new Error(`request to ${options.url} timed out after ${timeoutMs}ms`, { cause: err });
+      throw new Error(`request to ${options.url} failed: ${err?.cause?.code || err?.message}`, { cause: err });
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!res.ok) throw new Error(`${options.url} returned HTTP ${res.status}: ${new TextDecoder().decode(bytes).slice(0, 400)}`);
+    if (!res.ok)
+      throw new Error(`${options.url} returned HTTP ${res.status}: ${new TextDecoder().decode(bytes).slice(0, 400)}`);
     const ct = (res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
     if (ct === 'application/json') {
       const text = new TextDecoder().decode(bytes);
       try {
         const j = JSON.parse(text);
-        if (j && (typeof j.output === 'string' || typeof j.output_base64 === 'string')) return parseJsonResult(text, options.url);
+        if (j && (typeof j.output === 'string' || typeof j.output_base64 === 'string'))
+          return parseJsonResult(text, options.url);
       } catch {}
       return { output: text, contentType: ct };
     }

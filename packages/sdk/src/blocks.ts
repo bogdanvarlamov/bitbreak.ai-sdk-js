@@ -43,7 +43,11 @@ export interface BlockOptions {
   timeoutMs?: number;
 }
 
-export async function putBytes(ipfs: any, bytes: Uint8Array | string, { password }: BlockOptions = {}): Promise<string> {
+export async function putBytes(
+  ipfs: any,
+  bytes: Uint8Array | string,
+  { password }: BlockOptions = {},
+): Promise<string> {
   let data = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(String(bytes));
   const enc = await cipherFor(password);
   if (enc) {
@@ -58,7 +62,11 @@ export async function putBytes(ipfs: any, bytes: Uint8Array | string, { password
   return cid.toString();
 }
 
-export async function getBytes(ipfs: any, cid: string, { password, timeoutMs = 15000 }: BlockOptions = {}): Promise<Uint8Array> {
+export async function getBytes(
+  ipfs: any,
+  cid: string,
+  { password, timeoutMs = 15000 }: BlockOptions = {},
+): Promise<Uint8Array> {
   // blockstore.get fetches from peers over bitswap when the block is not local. Without a signal
   // it waits forever for a block nobody has.
   const data = await ipfs.blockstore.get(toCid(cid), { signal: AbortSignal.timeout(timeoutMs) });

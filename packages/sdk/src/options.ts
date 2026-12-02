@@ -135,7 +135,8 @@ export function resolveOptions(o: NodeOptions): ResolvedOptions {
   if (!o || typeof o.dataDir !== 'string' || !o.dataDir) throw new Error('option "dataDir" is required');
   const net = o.network || {};
   const mode = net.mode ?? 'public';
-  if (mode !== 'public' && mode !== 'private') throw new Error(`network.mode must be "public" or "private", not "${mode}"`);
+  if (mode !== 'public' && mode !== 'private')
+    throw new Error(`network.mode must be "public" or "private", not "${mode}"`);
   const swarmKey = (net.swarmKey || '').trim();
   if (swarmKey && !/^[0-9a-fA-F]{64}$/.test(swarmKey)) {
     throw new Error('network.swarmKey must be 64 hex characters (generate one with: bitbreak gen-swarm-key)');
@@ -145,7 +146,8 @@ export function resolveOptions(o: NodeOptions): ResolvedOptions {
   if (tcpPort !== 0 && tcpPort === wsPort) throw new Error('network.tcpPort and network.wsPort must differ');
   const wa = o.writeAccess || {};
   const waMode = wa.mode ?? 'admin';
-  if (waMode !== 'admin' && waMode !== 'open') throw new Error(`writeAccess.mode must be "admin" or "open", not "${waMode}"`);
+  if (waMode !== 'admin' && waMode !== 'open')
+    throw new Error(`writeAccess.mode must be "admin" or "open", not "${waMode}"`);
   const trustReq = o.trust?.requesters;
   if (trustReq !== undefined && trustReq !== 'admins' && trustReq !== 'any' && !Array.isArray(trustReq)) {
     throw new Error('trust.requesters must be "admins", "any" or a list of write identities');

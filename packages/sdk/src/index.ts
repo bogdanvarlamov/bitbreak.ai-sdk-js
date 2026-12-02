@@ -3,11 +3,27 @@ export type { Invite, NodeIdentity, OpenWorkingGroupOptions, RunOptions, Working
 export type { Activity, ExternalClaim } from './group.js';
 export type { AcceptFn, AcceptVerdict, Handler, HandlerContext, HandlerResult, Task, WorkOptions } from './handler.js';
 export { consoleLogger, silentLogger, resolveOptions } from './options.js';
-export type { Logger, NodeOptions, ResolvedOptions, NetworkOptions, TrustOptions, WriteAccessOptions, ChannelOptions } from './options.js';
+export type {
+  Logger,
+  NodeOptions,
+  ResolvedOptions,
+  NetworkOptions,
+  TrustOptions,
+  WriteAccessOptions,
+  ChannelOptions,
+} from './options.js';
 export * from './types.js';
 export { buildTaskEvent } from './queue.js';
 export { buildPlanEvent, nextPlanAction, planProgress, isStuck } from './plan.js';
-export { applyEntry, evaluateTask, receiptAuthority, effectiveMaxAttempts, parseLogEntry, newGroupState, shortId } from './state.js';
+export {
+  applyEntry,
+  evaluateTask,
+  receiptAuthority,
+  effectiveMaxAttempts,
+  parseLogEntry,
+  newGroupState,
+  shortId,
+} from './state.js';
 export { normalizeDelivery, isTextType, toOutput } from './delivery.js';
 export { validateResult } from './receipt.js';
 export { seal, unseal } from './seal.js';

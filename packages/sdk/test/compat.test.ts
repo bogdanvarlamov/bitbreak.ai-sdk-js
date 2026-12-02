@@ -9,7 +9,9 @@ import { test } from 'node:test';
 import { dialAddr, startNode, stopAll, tmpDir, until } from './helpers.js';
 
 const pocDir = process.env.BITBREAK_POC_DIR || '';
-const skip = !pocDir ? 'set BITBREAK_POC_DIR to the PoC folder to run this' : !fs.existsSync(path.join(pocDir, 'worker.js')) && 'no worker.js in BITBREAK_POC_DIR';
+const skip = !pocDir
+  ? 'set BITBREAK_POC_DIR to the PoC folder to run this'
+  : !fs.existsSync(path.join(pocDir, 'worker.js')) && 'no worker.js in BITBREAK_POC_DIR';
 
 test('an SDK requester and a PoC worker complete a task together', { skip, timeout: 120000 }, async () => {
   const req = await startNode('compat-req');

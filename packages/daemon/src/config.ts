@@ -51,7 +51,8 @@ const int = (v: string | undefined) => {
 export type EnvConfig = Omit<Partial<DaemonConfig>, 'node'> & { node: Partial<NodeOptions> };
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EnvConfig {
-  const get = (name: string, poc?: string) => env[`BITBREAK_${name}`] ?? (poc !== undefined ? env[`POC_${poc || name}`] : undefined);
+  const get = (name: string, poc?: string) =>
+    env[`BITBREAK_${name}`] ?? (poc !== undefined ? env[`POC_${poc || name}`] : undefined);
   const node: Partial<NodeOptions> = {};
   const set = <K extends keyof NodeOptions>(k: K, v: NodeOptions[K] | undefined) => {
     if (v !== undefined && v !== '') node[k] = v;
@@ -89,7 +90,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   if (pw) node.encryption = { password: pw };
   const wa = get('WRITE_ACCESS', '');
   const admins = get('ADMINS', '');
-  if (wa || admins) node.writeAccess = { ...(wa ? { mode: wa.trim().toLowerCase() as 'admin' | 'open' } : {}), ...(admins ? { admins: list(admins) } : {}) };
+  if (wa || admins)
+    node.writeAccess = {
+      ...(wa ? { mode: wa.trim().toLowerCase() as 'admin' | 'open' } : {}),
+      ...(admins ? { admins: list(admins) } : {}),
+    };
   const trust = get('TRUST_REQUESTERS');
   if (trust) node.trust = { requesters: trust === 'any' || trust === 'admins' ? trust : list(trust) };
   const channel = get('CHANNEL', '');

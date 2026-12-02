@@ -33,32 +33,47 @@ export class DaemonClient {
       try {
         port = JSON.parse(fs.readFileSync(path.join(dataDir, 'control.json'), 'utf8')).port;
       } catch {
-        throw new Error(`no daemon is running for ${dataDir} (no control.json). Start one with: bitbreak daemon --data-dir ${dataDir}`);
+        throw new Error(
+          `no daemon is running for ${dataDir} (no control.json). Start one with: bitbreak daemon --data-dir ${dataDir}`,
+        );
       }
     }
     if (token === undefined) {
       try {
         token = fs.readFileSync(path.join(dataDir, 'control.token'), 'utf8').trim();
       } catch {
-        throw new Error(`cannot read the control token in ${dataDir}. Is this the daemon's data dir, and does this user own it?`);
+        throw new Error(
+          `cannot read the control token in ${dataDir}. Is this the daemon's data dir, and does this user own it?`,
+        );
       }
     }
     this.base = `http://127.0.0.1:${port}/v1`;
     this.token = token!;
   }
 
-  async request<T = any>(method: string, route: string, body?: unknown, query?: Record<string, string | number | boolean | undefined>): Promise<T> {
+  async request<T = any>(
+    method: string,
+    route: string,
+    body?: unknown,
+    query?: Record<string, string | number | boolean | undefined>,
+  ): Promise<T> {
     const url = new URL(`${this.base}/${route.replace(/^\//, '')}`);
-    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
+    for (const [k, v] of Object.entries(query || {}))
+      if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
     let res: Response;
     try {
       res = await fetch(url, {
         method,
-        headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
     } catch (e: any) {
-      throw new Error(`cannot reach the daemon at ${this.base} (${e?.cause?.code || e.message}). Is it running?`);
+      throw new Error(`cannot reach the daemon at ${this.base} (${e?.cause?.code || e.message}). Is it running?`, {
+        cause: e,
+      });
     }
     const text = await res.text();
     let json: any;
@@ -94,7 +109,10 @@ export class DaemonClient {
     });
   }
   result(id: string, opts: { accepted?: boolean; group?: string } = {}) {
-    return this.request('GET', `tasks/${encodeURIComponent(id)}/result`, undefined, { accepted: opts.accepted === false ? 'false' : undefined, group: opts.group });
+    return this.request('GET', `tasks/${encodeURIComponent(id)}/result`, undefined, {
+      accepted: opts.accepted === false ? 'false' : undefined,
+      group: opts.group,
+    });
   }
   receive(id: string, verdict: { accept: boolean; reason?: string; retry?: boolean }, group?: string) {
     return this.request('POST', `tasks/${encodeURIComponent(id)}/receipt`, verdict, { group });
@@ -129,8 +147,17 @@ export class DaemonClient {
   claim(sessionId: string, taskId: string, types: string[], group?: string) {
     return this.request('POST', 'claims', { session_id: sessionId, task_id: taskId, types, group });
   }
-  submit(sessionId: string, taskId: string, result: { output?: string; output_base64?: string; output_file?: string; contentType?: string; meta?: unknown }, group?: string) {
-    return this.request('POST', `claims/${encodeURIComponent(taskId)}/submit`, { session_id: sessionId, group, ...result });
+  submit(
+    sessionId: string,
+    taskId: string,
+    result: { output?: string; output_base64?: string; output_file?: string; contentType?: string; meta?: unknown },
+    group?: string,
+  ) {
+    return this.request('POST', `claims/${encodeURIComponent(taskId)}/submit`, {
+      session_id: sessionId,
+      group,
+      ...result,
+    });
   }
   fail(sessionId: string, taskId: string, error: string, group?: string) {
     return this.request('POST', `claims/${encodeURIComponent(taskId)}/fail`, { session_id: sessionId, group, error });

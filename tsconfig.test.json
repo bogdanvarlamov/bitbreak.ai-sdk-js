@@ -7,5 +7,5 @@
     "declarationMap": false,
     "allowImportingTsExtensions": true
   },
-  "include": ["packages/*/test/**/*.ts", "examples/**/*.ts"]
+  "include": ["packages/*/test/**/*.ts", "packages/sdk/src/vendor.d.ts", "examples/**/*.ts"]
 }

@@ -136,9 +136,14 @@ export async function main(argv = process.argv.slice(2)) {
         const [{ tasks }, { plans }] = await Promise.all([client.tasks(group), client.plans(group)]);
         for (const p of plans) {
           const waves = p.waves.map((w: any) => `${w.acknowledged}/${w.total}`).join(' → ');
-          print(`plan ${p.plan_id} | ${p.completed ? '🏁 complete' : p.blocked ? '⛔ blocked' : '🌊 running'} | waves ${waves}`);
+          print(
+            `plan ${p.plan_id} | ${p.completed ? '🏁 complete' : p.blocked ? '⛔ blocked' : '🌊 running'} | waves ${waves}`,
+          );
         }
-        for (const t of tasks) print(`task ${t.task_id} | ${t.status} | ${t.worker_type} | attempts ${t.attempts}${t.error ? ` | ${t.error}` : ''}`);
+        for (const t of tasks)
+          print(
+            `task ${t.task_id} | ${t.status} | ${t.worker_type} | attempts ${t.attempts}${t.error ? ` | ${t.error}` : ''}`,
+          );
         if (!tasks.length && !plans.length) print('no tasks');
       }
       return 0;
@@ -155,7 +160,13 @@ export async function main(argv = process.argv.slice(2)) {
     case 'receive': {
       if (!positionals[0]) throw new Error('give a task id');
       if (!values.accept === !values.reject) throw new Error('give exactly one of --accept or --reject');
-      print(await client.receive(positionals[0], { accept: Boolean(values.accept), reason: values.reason, retry: !values['no-retry'] }, group));
+      print(
+        await client.receive(
+          positionals[0],
+          { accept: Boolean(values.accept), reason: values.reason, retry: !values['no-retry'] },
+          group,
+        ),
+      );
       return 0;
     }
     case 'grant':

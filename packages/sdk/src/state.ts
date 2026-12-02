@@ -221,7 +221,8 @@ export function evaluateTask(task: TaskState | undefined, ctx: EvaluateContext):
     };
   }
   if (task.status === 'acknowledged') return { action: 'skip', reason: 'result acknowledged' };
-  if (task.status === 'rejected') return { action: 'skip', reason: `rejected by requester: ${task.error || 'no reason given'}` };
+  if (task.status === 'rejected')
+    return { action: 'skip', reason: `rejected by requester: ${task.error || 'no reason given'}` };
 
   if (
     maxAttempts > 0 &&

@@ -51,7 +51,10 @@ export function createMcpServer(opts: McpOptions) {
   async function sessionId() {
     if (session) return session.id;
     const s = await client.openSession('mcp');
-    const timer = setInterval(() => client.ping(s.session_id).catch(() => {}), Math.max(1000, Math.floor(s.ttl_ms / 3)));
+    const timer = setInterval(
+      () => client.ping(s.session_id).catch(() => {}),
+      Math.max(1000, Math.floor(s.ttl_ms / 3)),
+    );
     timer.unref();
     session = { id: s.session_id, timer };
     return s.session_id;
@@ -90,7 +93,10 @@ export function createMcpServer(opts: McpOptions) {
         instructions: z.string().optional().describe('What the worker should do.'),
         payload: z.any().optional().describe('Data for the task (any JSON).'),
         max_attempts: z.number().int().min(1).optional(),
-        delivery: z.any().optional().describe('Optional delivery and acceptance rules, e.g. { "expect": { "min_chars": 10 } }.'),
+        delivery: z
+          .any()
+          .optional()
+          .describe('Optional delivery and acceptance rules, e.g. { "expect": { "min_chars": 10 } }.'),
         group,
       },
     },
@@ -112,7 +118,9 @@ export function createMcpServer(opts: McpOptions) {
         'Post a plan: waves of tasks. Tasks in a wave run in parallel; the next wave starts when the whole wave is accepted. A task may list "needs" (task ids from earlier waves) to receive their results.',
       inputSchema: {
         plan_id: z.string(),
-        waves: z.array(z.array(z.any())).describe('Each wave is an array of tasks: { task_id, worker_type?, instructions?, payload, needs? }.'),
+        waves: z
+          .array(z.array(z.any()))
+          .describe('Each wave is an array of tasks: { task_id, worker_type?, instructions?, payload, needs? }.'),
         group,
       },
     },
@@ -129,7 +137,8 @@ export function createMcpServer(opts: McpOptions) {
     'bitbreak_status',
     {
       title: 'Task or plan status',
-      description: 'Status of one task (task_id), one plan (plan_id), or everything in the group when neither is given.',
+      description:
+        'Status of one task (task_id), one plan (plan_id), or everything in the group when neither is given.',
       inputSchema: { task_id: z.string().optional(), plan_id: z.string().optional(), group },
     },
     async (a) => {
@@ -137,7 +146,15 @@ export function createMcpServer(opts: McpOptions) {
         if (a.task_id) return json(await client.task(a.task_id, a.group));
         if (a.plan_id) return json(await client.plan(a.plan_id, a.group));
         const [{ tasks }, { plans }] = await Promise.all([client.tasks(a.group), client.plans(a.group)]);
-        return json({ plans, tasks: tasks.map((t: any) => ({ task_id: t.task_id, status: t.status, worker_type: t.worker_type, error: t.error })) });
+        return json({
+          plans,
+          tasks: tasks.map((t: any) => ({
+            task_id: t.task_id,
+            status: t.status,
+            worker_type: t.worker_type,
+            error: t.error,
+          })),
+        });
       } catch (e) {
         return fail(e);
       }
@@ -148,7 +165,8 @@ export function createMcpServer(opts: McpOptions) {
     'bitbreak_wait',
     {
       title: 'Wait for a task',
-      description: 'Wait up to timeout_seconds (at most 120) for a task to change from from_status, or to be accepted or rejected. Call again to keep waiting.',
+      description:
+        'Wait up to timeout_seconds (at most 120) for a task to change from from_status, or to be accepted or rejected. Call again to keep waiting.',
       inputSchema: {
         task_id: z.string(),
         timeout_seconds: z.number().int().min(0).max(120).optional(),
@@ -158,7 +176,13 @@ export function createMcpServer(opts: McpOptions) {
     },
     async (a) => {
       try {
-        return json(await client.wait(a.task_id, { timeoutSeconds: Math.min(120, a.timeout_seconds ?? 60), fromStatus: a.from_status, group: a.group }));
+        return json(
+          await client.wait(a.task_id, {
+            timeoutSeconds: Math.min(120, a.timeout_seconds ?? 60),
+            fromStatus: a.from_status,
+            group: a.group,
+          }),
+        );
       } catch (e) {
         return fail(e);
       }
@@ -169,10 +193,14 @@ export function createMcpServer(opts: McpOptions) {
     'bitbreak_get_result',
     {
       title: 'Get a result',
-      description: 'Fetch a task result. Text is returned directly; binary results (images, PDFs) are written to a file and its path is returned.',
+      description:
+        'Fetch a task result. Text is returned directly; binary results (images, PDFs) are written to a file and its path is returned.',
       inputSchema: {
         task_id: z.string(),
-        accepted_only: z.boolean().optional().describe('Defaults to true. False also returns delivered results that are not accepted yet.'),
+        accepted_only: z
+          .boolean()
+          .optional()
+          .describe('Defaults to true. False also returns delivered results that are not accepted yet.'),
         group,
       },
     },
@@ -190,8 +218,15 @@ export function createMcpServer(opts: McpOptions) {
     'bitbreak_receive',
     {
       title: 'Accept or reject a result',
-      description: 'Accept or reject a delivered result by hand. Rejecting with retry=true (the default) returns the task to the pool.',
-      inputSchema: { task_id: z.string(), accept: z.boolean(), reason: z.string().optional(), retry: z.boolean().optional(), group },
+      description:
+        'Accept or reject a delivered result by hand. Rejecting with retry=true (the default) returns the task to the pool.',
+      inputSchema: {
+        task_id: z.string(),
+        accept: z.boolean(),
+        reason: z.string().optional(),
+        retry: z.boolean().optional(),
+        group,
+      },
     },
     async (a) => {
       try {
@@ -216,7 +251,20 @@ export function createMcpServer(opts: McpOptions) {
         if (!tasks.length) return text('No open tasks of those types right now.');
         const body = tasks
           .map((t: any) =>
-            untrusted(t.requester_id, JSON.stringify({ task_id: t.task_id, worker_type: t.worker_type, instructions: t.instructions, payload: t.payload, needs: t.needs }, null, 2)),
+            untrusted(
+              t.requester_id,
+              JSON.stringify(
+                {
+                  task_id: t.task_id,
+                  worker_type: t.worker_type,
+                  instructions: t.instructions,
+                  payload: t.payload,
+                  needs: t.needs,
+                },
+                null,
+                2,
+              ),
+            ),
           )
           .join('\n\n');
         return text(body);
@@ -241,8 +289,14 @@ export function createMcpServer(opts: McpOptions) {
         const inputs: Record<string, unknown> = {};
         for (const [id, r] of Object.entries<any>(c.inputs)) inputs[id] = describeResult(r, `input-${a.task_id}-${id}`);
         const t = c.task;
-        const body = JSON.stringify({ task_id: t.task_id, worker_type: t.worker_type, instructions: t.instructions, payload: t.payload, inputs }, null, 2);
-        return text(`Claimed ${t.task_id} until ${new Date(c.lease_expires).toISOString()} (renewed while connected, for up to ${Math.round(c.max_hold_ms / 60000)} min).\n\n${untrusted(t.requester_id, body)}`);
+        const body = JSON.stringify(
+          { task_id: t.task_id, worker_type: t.worker_type, instructions: t.instructions, payload: t.payload, inputs },
+          null,
+          2,
+        );
+        return text(
+          `Claimed ${t.task_id} until ${new Date(c.lease_expires).toISOString()} (renewed while connected, for up to ${Math.round(c.max_hold_ms / 60000)} min).\n\n${untrusted(t.requester_id, body)}`,
+        );
       } catch (e) {
         return fail(e);
       }
@@ -253,7 +307,8 @@ export function createMcpServer(opts: McpOptions) {
     'bitbreak_submit_result',
     {
       title: 'Submit a result',
-      description: 'Deliver the result of a task you claimed: "output" for text, or "file_path" for a file such as an image.',
+      description:
+        'Deliver the result of a task you claimed: "output" for text, or "file_path" for a file such as an image.',
       inputSchema: {
         task_id: z.string(),
         output: z.string().optional(),
@@ -264,7 +319,8 @@ export function createMcpServer(opts: McpOptions) {
     },
     async (a) => {
       try {
-        if ((a.output === undefined) === (a.file_path === undefined)) throw new Error('give exactly one of "output" or "file_path"');
+        if ((a.output === undefined) === (a.file_path === undefined))
+          throw new Error('give exactly one of "output" or "file_path"');
         let payload: { output?: string; output_base64?: string; contentType?: string };
         if (a.output !== undefined) {
           if (Buffer.byteLength(a.output) > maxSubmit) throw new Error(`output is over the ${maxSubmit}-byte limit`);
@@ -273,7 +329,10 @@ export function createMcpServer(opts: McpOptions) {
           const file = path.resolve(a.file_path!);
           const size = fs.statSync(file).size;
           if (size > maxSubmit) throw new Error(`${file} is ${size} bytes, over the ${maxSubmit}-byte limit`);
-          payload = { output_base64: fs.readFileSync(file).toString('base64'), contentType: a.content_type || 'application/octet-stream' };
+          payload = {
+            output_base64: fs.readFileSync(file).toString('base64'),
+            contentType: a.content_type || 'application/octet-stream',
+          };
         }
         return json(await client.submit(await sessionId(), a.task_id, payload, a.group));
       } catch (e) {

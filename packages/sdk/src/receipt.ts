@@ -4,7 +4,15 @@
 // delegates to, is the only party with a reason to look at the result, so receipt lives here.
 import { getBytes, getRecord, pin } from './blocks.js';
 import { isTextType } from './delivery.js';
-import type { Check, DeliveryOutcome, ExpectSpec, ResultReceivedEvent, ResultRecord, ResultRejectedEvent, TaskState } from './types.js';
+import type {
+  Check,
+  DeliveryOutcome,
+  ExpectSpec,
+  ResultReceivedEvent,
+  ResultRecord,
+  ResultRejectedEvent,
+  TaskState,
+} from './types.js';
 
 export interface Artifact {
   ok: boolean;
@@ -25,14 +33,22 @@ export async function fetchArtifact(
   const contentType = delivery?.content_type || record?.content_type || 'text/plain';
   if (!delivery || delivery.method === 'inline') {
     if (record && typeof record.output === 'string') {
-      return { ok: true, text: record.output, bytes: new TextEncoder().encode(record.output), contentType, source: 'inline' };
+      return {
+        ok: true,
+        text: record.output,
+        bytes: new TextEncoder().encode(record.output),
+        contentType,
+        source: 'inline',
+      };
     }
-    if ((delivery as any)?.method === 'none') return { ok: true, text: '', bytes: new Uint8Array(), contentType, source: 'none' };
+    if ((delivery as any)?.method === 'none')
+      return { ok: true, text: '', bytes: new Uint8Array(), contentType, source: 'none' };
     return { ok: false, error: 'no inline output in the result record', contentType, source: 'inline' };
   }
   if (delivery.method === 'none') return { ok: true, text: '', bytes: new Uint8Array(), contentType, source: 'none' };
   if (delivery.method === 'ipfs') {
-    if (!delivery.artifact_cid) return { ok: false, error: 'delivery.method=ipfs but no artifact_cid', contentType, source: 'ipfs' };
+    if (!delivery.artifact_cid)
+      return { ok: false, error: 'delivery.method=ipfs but no artifact_cid', contentType, source: 'ipfs' };
     try {
       const bytes = await getBytes(ipfs, delivery.artifact_cid, { password });
       return {
@@ -51,10 +67,19 @@ export async function fetchArtifact(
       };
     }
   }
-  return { ok: false, error: `artifact lives in the "${(delivery as any).method}" mirror only`, contentType, source: String((delivery as any).method) };
+  return {
+    ok: false,
+    error: `artifact lives in the "${(delivery as any).method}" mirror only`,
+    contentType,
+    source: String((delivery as any).method),
+  };
 }
 
-export async function loadResult(ipfs: any, task: Pick<TaskState, 'result_cid'>, { password }: { password?: string } = {}) {
+export async function loadResult(
+  ipfs: any,
+  task: Pick<TaskState, 'result_cid'>,
+  { password }: { password?: string } = {},
+) {
   if (!task.result_cid) throw new Error('task has no result_cid');
   return getRecord<ResultRecord>(ipfs, task.result_cid, { password });
 }
@@ -68,7 +93,8 @@ export function validateResult(
 ): Check[] {
   const checks: Check[] = [];
   // `blocking` separates "not acceptable" from "worth knowing". Filter on it, not on names.
-  const add = (name: string, ok: unknown, detail?: string, blocking = true) => checks.push({ name, ok: !!ok, detail, blocking });
+  const add = (name: string, ok: unknown, detail?: string, blocking = true) =>
+    checks.push({ name, ok: !!ok, detail, blocking });
 
   add('artifact_retrievable', artifact.ok, artifact.error || artifact.source);
   const text = artifact.ok ? (artifact.text ?? null) : (record?.output ?? '');
@@ -79,7 +105,9 @@ export function validateResult(
   add(
     'not_truncated',
     !truncated,
-    truncated ? 'finish_reason=length: output was cut off at max_tokens' : `finish_reason=${record?.finish_reason || 'n/a'}`,
+    truncated
+      ? 'finish_reason=length: output was cut off at max_tokens'
+      : `finish_reason=${record?.finish_reason || 'n/a'}`,
   );
   add('no_delivery_warnings', !delivery?.warnings?.length, delivery?.warnings?.join(' | ') || 'clean', false);
 
@@ -91,10 +119,13 @@ export function validateResult(
     }
     return true;
   };
-  if (expect.min_chars != null && textOnly('min_chars')) add('min_chars', t.length >= expect.min_chars, `${t.length} vs min ${expect.min_chars}`);
-  if (expect.max_chars != null && textOnly('max_chars')) add('max_chars', t.length <= expect.max_chars, `${t.length} vs max ${expect.max_chars}`);
+  if (expect.min_chars != null && textOnly('min_chars'))
+    add('min_chars', t.length >= expect.min_chars, `${t.length} vs min ${expect.min_chars}`);
+  if (expect.max_chars != null && textOnly('max_chars'))
+    add('max_chars', t.length <= expect.max_chars, `${t.length} vs max ${expect.max_chars}`);
   for (const needle of ([] as string[]).concat(expect.contains || [])) {
-    if (textOnly(`contains:${needle}`)) add(`contains:${needle}`, t.includes(String(needle)), `searched ${t.length} chars`);
+    if (textOnly(`contains:${needle}`))
+      add(`contains:${needle}`, t.includes(String(needle)), `searched ${t.length} chars`);
   }
   if (expect.regex && textOnly(`regex:${expect.regex}`)) {
     let ok = false;
@@ -122,7 +153,11 @@ export function validateResult(
  * Pin an accepted result. OrbitDB replicates log entries, not the blocks they point at, so the
  * node that accepts a result keeps a copy. Never blocking.
  */
-export async function retainAccepted(ipfs: any, task: Pick<TaskState, 'result_cid'>, delivery: DeliveryOutcome | null | undefined): Promise<Check[]> {
+export async function retainAccepted(
+  ipfs: any,
+  task: Pick<TaskState, 'result_cid'>,
+  delivery: DeliveryOutcome | null | undefined,
+): Promise<Check[]> {
   const name = 'retained';
   const targets: Array<[string, string]> = [];
   if (task.result_cid) targets.push(['result record', task.result_cid]);
@@ -154,7 +189,15 @@ export function buildReceipt(args: {
 }): ResultReceivedEvent | ResultRejectedEvent {
   const { task, checks, by, role, delegated_to, accept, reason, retry = true } = args;
   const failed = checks.filter((c) => !c.ok && c.blocking !== false);
-  const base = { task_id: task.task_id, by, role, delegated_to: delegated_to || null, result_cid: task.result_cid || null, checks, ts: Date.now() };
+  const base = {
+    task_id: task.task_id,
+    by,
+    role,
+    delegated_to: delegated_to || null,
+    result_cid: task.result_cid || null,
+    checks,
+    ts: Date.now(),
+  };
   if (accept) return { type: 'result_received', ...base, reason: null };
   return {
     type: 'result_rejected',

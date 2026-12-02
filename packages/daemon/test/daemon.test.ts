@@ -8,7 +8,14 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mock } from '@bitbreak/sdk';
-import { DaemonClient, configFromEnv, loadConfigFile, mergeConfig, startDaemon, type RunningDaemon } from '../src/index.js';
+import {
+  DaemonClient,
+  configFromEnv,
+  loadConfigFile,
+  mergeConfig,
+  startDaemon,
+  type RunningDaemon,
+} from '../src/index.js';
 import { dialAddr, fastOptions, startNode, stopAll, tmpDir, until } from '../../sdk/test/helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +47,14 @@ export default () => ({
   });
 
   test('BITBREAK_* variables map onto options, and POC_* names still work', () => {
-    const c = configFromEnv({ POC_GROUP: 'team', POC_PRIVATE: '1', POC_ADMINS: 'a,b', BITBREAK_LEASE_MS: '1234', POC_INBOX_DIR: './in', POC_DB_PORT: '5001' });
+    const c = configFromEnv({
+      POC_GROUP: 'team',
+      POC_PRIVATE: '1',
+      POC_ADMINS: 'a,b',
+      BITBREAK_LEASE_MS: '1234',
+      POC_INBOX_DIR: './in',
+      POC_DB_PORT: '5001',
+    });
     assert.equal(c.node.group, 'team');
     assert.equal(c.node.network!.mode, 'private');
     assert.equal(c.node.network!.tcpPort, 5001);
@@ -60,7 +74,11 @@ describe('control API', { concurrency: false }, () => {
   let client: DaemonClient;
   before(async () => {
     const dir = await tmpDir('api');
-    d = await startDaemon({ node: fastOptions(dir, { group: 'api' }, 'api'), control: { port: 0 }, workers: [{ types: ['generic'], handler: mock({ output: 'api result' }) }] });
+    d = await startDaemon({
+      node: fastOptions(dir, { group: 'api' }, 'api'),
+      control: { port: 0 },
+      workers: [{ types: ['generic'], handler: mock({ output: 'api result' }) }],
+    });
     client = new DaemonClient({ dataDir: dir });
   });
   after(async () => {
@@ -120,7 +138,10 @@ describe('control API', { concurrency: false }, () => {
     const r = await client.handle({ task_id: 'it1', payload: {} });
     assert.match(r.result, /queued task it1/);
     assert.deepEqual((await client.groups()).groups, []);
-    await assert.rejects(client.grant(['not-an-identity']), /no admin-controlled access list|not a write identity|only an admin/);
+    await assert.rejects(
+      client.grant(['not-an-identity']),
+      /no admin-controlled access list|not a write identity|only an admin/,
+    );
   });
 
   test('manual receipt', async () => {
@@ -167,52 +188,68 @@ describe('control API', { concurrency: false }, () => {
 });
 
 describe('claim hold', { concurrency: false }, () => {
-  test('a connected session keeps its claim; a disconnected one is reclaimed; the cap stops renewal', { timeout: 120000 }, async () => {
-    const dir = await tmpDir('hold');
-    const d = await startDaemon({
-      node: fastOptions(dir, { group: 'hold', leaseMs: 2000, heartbeatMs: 500 }, 'hold'),
-      control: { port: 0 },
-      claims: { sessionTtlMs: 1500, maxHoldMsByType: { capped: 3000 } },
-    });
-    const client = new DaemonClient({ dataDir: dir });
-    const other = await startNode('hold-other', { group: 'hold', leaseMs: 2000, network: { bootstrap: [dialAddr(d.node)] } });
-    let pinging: NodeJS.Timeout | null = null;
-    try {
-      const { session_id } = await client.openSession();
-      pinging = setInterval(() => client.ping(session_id).catch(() => {}), 300);
-      await client.postTask({ task_id: 'held', worker_type: 'agent', payload: {} });
-      await client.postTask({ task_id: 'cap', worker_type: 'capped', payload: {} });
-      await until(() => other.task('held') && other.task('cap'), 20000, 'tasks replicate');
-      await client.claim(session_id, 'held', ['agent']);
-      await client.claim(session_id, 'cap', ['capped']);
-      // Register the other worker only once it has seen both claims, or it would claim too.
-      await until(() => other.task('held')?.status === 'claimed' && other.task('cap')?.status === 'claimed', 20000, 'claims replicate');
-      other.work({ types: ['agent', 'capped'], handler: mock({ output: 'other took it' }) });
+  test(
+    'a connected session keeps its claim; a disconnected one is reclaimed; the cap stops renewal',
+    { timeout: 120000 },
+    async () => {
+      const dir = await tmpDir('hold');
+      const d = await startDaemon({
+        node: fastOptions(dir, { group: 'hold', leaseMs: 2000, heartbeatMs: 500 }, 'hold'),
+        control: { port: 0 },
+        claims: { sessionTtlMs: 1500, maxHoldMsByType: { capped: 3000 } },
+      });
+      const client = new DaemonClient({ dataDir: dir });
+      const other = await startNode('hold-other', {
+        group: 'hold',
+        leaseMs: 2000,
+        network: { bootstrap: [dialAddr(d.node as any)] },
+      });
+      let pinging: NodeJS.Timeout | null = null;
+      try {
+        const { session_id } = await client.openSession();
+        pinging = setInterval(() => client.ping(session_id).catch(() => {}), 300);
+        await client.postTask({ task_id: 'held', worker_type: 'agent', payload: {} });
+        await client.postTask({ task_id: 'cap', worker_type: 'capped', payload: {} });
+        await until(() => other.task('held') && other.task('cap'), 20000, 'tasks replicate');
+        await client.claim(session_id, 'held', ['agent']);
+        await client.claim(session_id, 'cap', ['capped']);
+        // Register the other worker only once it has seen both claims, or it would claim too.
+        await until(
+          () => other.task('held')?.status === 'claimed' && other.task('cap')?.status === 'claimed',
+          20000,
+          'claims replicate',
+        );
+        other.work({ types: ['agent', 'capped'], handler: mock({ output: 'other took it' }) });
 
-      // The capped claim stops being renewed after 3 s even though the session is alive.
-      await until(() => d.node.task('cap')?.status === 'acknowledged', 30000, 'capped claim reclaimed');
-      // Well past several leases, the held claim is still ours.
-      await new Promise((r) => setTimeout(r, 2000));
-      assert.equal(d.node.task('held')!.status, 'claimed');
-      assert.equal(d.node.task('held')!.claims.length, 1);
+        // The capped claim stops being renewed after 3 s even though the session is alive.
+        await until(() => d.node.task('cap')?.status === 'acknowledged', 30000, 'capped claim reclaimed');
+        // Well past several leases, the held claim is still ours.
+        await new Promise((r) => setTimeout(r, 2000));
+        assert.equal(d.node.task('held')!.status, 'claimed');
+        assert.equal(d.node.task('held')!.claims.length, 1);
 
-      // Disconnect: renewal stops, the lease expires, and the other worker reclaims.
-      clearInterval(pinging);
-      pinging = null;
-      await until(() => d.node.task('held')?.status === 'acknowledged', 30000, 'disconnected claim reclaimed');
-      assert.equal(d.node.task('held')!.worker_id, other.myId);
-    } finally {
-      if (pinging) clearInterval(pinging);
-      await stopAll(other);
-      await d.stop();
-    }
-  });
+        // Disconnect: renewal stops, the lease expires, and the other worker reclaims.
+        clearInterval(pinging);
+        pinging = null;
+        await until(() => d.node.task('held')?.status === 'acknowledged', 30000, 'disconnected claim reclaimed');
+        assert.equal(d.node.task('held')!.worker_id, other.myId);
+      } finally {
+        if (pinging) clearInterval(pinging);
+        await stopAll(other);
+        await d.stop();
+      }
+    },
+  );
 });
 
 describe('CLI', { concurrency: false }, () => {
   test('every command runs against a test daemon, and --help lists them', T, async () => {
     const dir = await tmpDir('cli');
-    const d = await startDaemon({ node: fastOptions(dir, { group: 'cli' }, 'cli'), control: { port: 0 }, workers: [{ types: ['generic'], handler: mock({ output: 'cli result' }) }] });
+    const d = await startDaemon({
+      node: fastOptions(dir, { group: 'cli' }, 'cli'),
+      control: { port: 0 },
+      workers: [{ types: ['generic'], handler: mock({ output: 'cli result' }) }],
+    });
     // Async on purpose: the daemon runs in this process, so a blocking spawn would deadlock it.
     const run = (...args: string[]) =>
       new Promise<{ code: number | null; out: string }>((resolve) => {
@@ -225,7 +262,19 @@ describe('CLI', { concurrency: false }, () => {
       });
     try {
       const help = spawnSync(process.execPath, [cliJs, '--help'], { encoding: 'utf8' }).stdout;
-      for (const c of ['daemon', 'post', 'plan', 'status', 'results', 'receive', 'grant', 'identity', 'gen-swarm-key', 'mcp']) assert.match(help, new RegExp(`\\b${c}\\b`));
+      for (const c of [
+        'daemon',
+        'post',
+        'plan',
+        'status',
+        'results',
+        'receive',
+        'grant',
+        'identity',
+        'gen-swarm-key',
+        'mcp',
+      ])
+        assert.match(help, new RegExp(`\\b${c}\\b`));
       const taskFile = path.join(dir, 'task.json');
       fs.writeFileSync(taskFile, JSON.stringify({ task_id: 'cli-1', payload: {} }));
       const planFile = path.join(dir, 'plan.json');
@@ -233,7 +282,11 @@ describe('CLI', { concurrency: false }, () => {
       assert.match((await run('post', taskFile)).out, /cli-1/);
       assert.match((await run('post', '-')).out, /stdin-1/);
       assert.match((await run('plan', planFile)).out, /cli-plan/);
-      await until(() => d.node.task('cli-1')?.status === 'acknowledged' && d.node.task('cli-2')?.status === 'acknowledged', 20000, 'tasks done');
+      await until(
+        () => d.node.task('cli-1')?.status === 'acknowledged' && d.node.task('cli-2')?.status === 'acknowledged',
+        20000,
+        'tasks done',
+      );
       assert.match((await run('status')).out, /task cli-1 \| acknowledged/);
       assert.match((await run('status', 'cli-1')).out, /"status": "acknowledged"/);
       assert.match((await run('results', 'cli-1')).out, /cli result/);
@@ -245,7 +298,10 @@ describe('CLI', { concurrency: false }, () => {
       assert.match(rcv.out, /nothing to acknowledge/);
       assert.match((await run('grant', '02ab')).out, /error/);
       assert.match((await run('identity')).out, new RegExp(d.node.myId));
-      assert.match(spawnSync(process.execPath, [cliJs, 'gen-swarm-key'], { encoding: 'utf8' }).stdout, /^[0-9a-f]{64}\s*$/);
+      assert.match(
+        spawnSync(process.execPath, [cliJs, 'gen-swarm-key'], { encoding: 'utf8' }).stdout,
+        /^[0-9a-f]{64}\s*$/,
+      );
       assert.equal((await run('bogus')).code, 1);
     } finally {
       await d.stop();

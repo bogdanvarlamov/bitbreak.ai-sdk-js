@@ -32,9 +32,15 @@ export function resolveBaseUrl(raw: string): string {
   try {
     url = new URL(raw);
   } catch (err: any) {
-    throw new Error(`base URL "${raw}" is not a valid absolute URL (${err.code || err.message}). It needs a scheme, e.g. http://${raw.replace(/^\/+/, '')}`);
+    throw new Error(
+      `base URL "${raw}" is not a valid absolute URL (${err.code || err.message}). It needs a scheme, e.g. http://${raw.replace(/^\/+/, '')}`,
+      { cause: err },
+    );
   }
-  if (!url.hostname) throw new Error(`base URL "${raw}" parses to an empty host (protocol "${url.protocol}"). Add a scheme: http://${raw}`);
+  if (!url.hostname)
+    throw new Error(
+      `base URL "${raw}" parses to an empty host (protocol "${url.protocol}"). Add a scheme: http://${raw}`,
+    );
   return url.toString().replace(/\/$/, '');
 }
 
@@ -88,16 +94,18 @@ export function openaiChat(options: OpenAIChatOptions = {}): Handler {
           }),
         });
       } catch (err: any) {
-        if (err?.name === 'TimeoutError') throw new Error(`LLM request to ${url} timed out after ${timeoutMs}ms`);
+        if (err?.name === 'TimeoutError')
+          throw new Error(`LLM request to ${url} timed out after ${timeoutMs}ms`, { cause: err });
         if (ctx.signal.aborted) throw ctx.signal.reason || err;
         const cause = err?.cause?.code || err?.code || err?.message;
         if (/ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|UND_ERR_|ETIMEDOUT/i.test(String(cause))) {
           throw new Error(
             `cannot reach LLM endpoint ${url} (${cause}). Is the server up? Inside a container, localhost is the container ` +
               'itself: use host.docker.internal instead.',
+            { cause: err },
           );
         }
-        throw new Error(`LLM request to ${url} failed: ${cause}`);
+        throw new Error(`LLM request to ${url} failed: ${cause}`, { cause: err });
       }
       if (!res.ok) {
         const text = await res.text();
@@ -121,7 +129,9 @@ export function openaiChat(options: OpenAIChatOptions = {}): Handler {
     if (!hasContent(attempt) && attempt.finishReason === 'length' && Number.isFinite(maxTokens)) {
       const bigger = Math.min(Math.max(maxTokens! * 4, 4096), 8192);
       if (bigger > maxTokens!) {
-        ctx.log.warn(`⚠️  empty content at max_tokens=${maxTokens} (finish_reason=length); retrying once with max_tokens=${bigger}`);
+        ctx.log.warn(
+          `⚠️  empty content at max_tokens=${maxTokens} (finish_reason=length); retrying once with max_tokens=${bigger}`,
+        );
         attempt = await callOnce(bigger);
       }
     }
@@ -137,6 +147,12 @@ export function openaiChat(options: OpenAIChatOptions = {}): Handler {
           : `empty completion from ${url} (model="${model}", finish_reason=${attempt.finishReason})`,
       );
     }
-    return { output, contentType: 'text/plain', model, finishReason: attempt.finishReason || null, usage: attempt.usage || null };
+    return {
+      output,
+      contentType: 'text/plain',
+      model,
+      finishReason: attempt.finishReason || null,
+      usage: attempt.usage || null,
+    };
   };
 }

@@ -119,7 +119,8 @@ paths:
       summary: One task's status and audit summary.
       parameters: [{ $ref: '#/components/parameters/taskId' }, { $ref: '#/components/parameters/group' }]
       responses:
-        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TaskSummary' } } } }
+        '200':
+          { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TaskSummary' } } } }
         '404': { description: No such task }
   /tasks/{task_id}/wait:
     get:
@@ -137,7 +138,12 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/taskId' }
         - { $ref: '#/components/parameters/group' }
-        - { name: accepted, in: query, schema: { type: string, enum: ['false'] }, description: '`false` also returns delivered, unaccepted results.' }
+        - {
+            name: accepted,
+            in: query,
+            schema: { type: string, enum: ['false'] },
+            description: '`false` also returns delivered, unaccepted results.',
+          }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Result' } } } }
         '409': { description: Not accepted yet, or the artifact cannot be fetched }
@@ -151,7 +157,8 @@ paths:
             schema:
               type: object
               required: [accept]
-              properties: { accept: { type: boolean }, reason: { type: string }, retry: { type: boolean, default: true } }
+              properties:
+                { accept: { type: boolean }, reason: { type: string }, retry: { type: boolean, default: true } }
       responses: { '200': { description: TaskSummary } }
   /plans:
     get:
@@ -218,7 +225,13 @@ paths:
     get:
       summary: Queued tasks an external worker advertising `types` may claim now (trust rules applied).
       parameters:
-        - { name: types, in: query, required: true, schema: { type: string }, description: Comma-separated worker types. }
+        - {
+            name: types,
+            in: query,
+            required: true,
+            schema: { type: string },
+            description: Comma-separated worker types.,
+          }
         - { $ref: '#/components/parameters/group' }
       responses: { '200': { description: '{ tasks: TaskSummary[] }' } }
   /claims:
@@ -257,7 +270,8 @@ paths:
                 output_file: { type: string, description: Path to a file on the daemon's machine. }
                 contentType: { type: string }
                 meta: { type: object }
-      responses: { '200': { description: '{ ok, result_cid }' }, '409': { description: No claim held, or delivery failed } }
+      responses:
+        { '200': { description: '{ ok, result_cid }' }, '409': { description: No claim held, or delivery failed } }
   /claims/{task_id}/fail:
     post:
       summary: Report that a claimed task failed. Counts as an attempt.
@@ -265,7 +279,12 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { type: object, required: [session_id], properties: { session_id: { type: string }, group: { type: string }, error: { type: string } } }
+            schema:
+              {
+                type: object,
+                required: [session_id],
+                properties: { session_id: { type: string }, group: { type: string }, error: { type: string } },
+              }
       responses: { '200': { description: OK } }
   /claims/{task_id}/release:
     post:
@@ -274,5 +293,10 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { type: object, required: [session_id], properties: { session_id: { type: string }, group: { type: string } } }
+            schema:
+              {
+                type: object,
+                required: [session_id],
+                properties: { session_id: { type: string }, group: { type: string } },
+              }
       responses: { '200': { description: OK } }

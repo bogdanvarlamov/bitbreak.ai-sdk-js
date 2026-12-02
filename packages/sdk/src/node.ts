@@ -9,7 +9,16 @@ import { multiaddr } from '@multiformats/multiaddr';
 import { pin, putRecord } from './blocks.js';
 import { GroupRuntime, type Activity, type ExternalClaim, type WorkerRegistration } from './group.js';
 import type { AcceptFn, HandlerResult, WorkOptions } from './handler.js';
-import { addressesOf, announceHeads, bounded, createPeer, openGroupDb, stopPeer, waitForSync, type Peer } from './network.js';
+import {
+  addressesOf,
+  announceHeads,
+  bounded,
+  createPeer,
+  openGroupDb,
+  stopPeer,
+  waitForSync,
+  type Peer,
+} from './network.js';
 import { resolveOptions, type NodeOptions, type ResolvedOptions } from './options.js';
 import { isStuck, nextPlanAction, planProgress } from './plan.js';
 import { fetchArtifact, loadResult } from './receipt.js';
@@ -51,7 +60,13 @@ export interface OpenWorkingGroupOptions {
   auto_close?: boolean;
   include_log?: boolean;
   purpose?: string;
-  solicit?: { title?: string; description?: string; worker_types?: string[]; max_workers?: number; accept?: 'auto' | 'manual' };
+  solicit?: {
+    title?: string;
+    description?: string;
+    worker_types?: string[];
+    max_workers?: number;
+    accept?: 'auto' | 'manual';
+  };
 }
 
 interface Working {
@@ -82,11 +97,6 @@ export interface RunOptions {
   group?: string;
 }
 
-export declare interface BitbreakNode {
-  on(event: 'activity', fn: (a: Activity) => void): this;
-  on(event: 'state', fn: (group: string) => void): this;
-}
-
 export class BitbreakNode extends EventEmitter {
   readonly opts: ResolvedOptions;
   peer!: Peer;
@@ -110,6 +120,14 @@ export class BitbreakNode extends EventEmitter {
     super();
     this.setMaxListeners(0);
     this.opts = resolveOptions(options);
+  }
+
+  override on(event: 'activity', fn: (a: Activity) => void): this;
+  override on(event: 'state', fn: (group: string) => void): this;
+  override on(event: 'stopped', fn: () => void): this;
+  override on(event: string | symbol, fn: (...args: any[]) => void): this;
+  override on(event: string | symbol, fn: (...args: any[]) => void): this {
+    return super.on(event, fn);
   }
 
   private get logger() {
@@ -150,12 +168,18 @@ export class BitbreakNode extends EventEmitter {
     });
     await this.root.init();
     const a = this.root.access;
-    this.logger.info(`🟢 node ${this.myId} | group ${o.group} | ${o.network.swarmKey ? 'private (swarm key)' : o.network.mode}`);
+    this.logger.info(
+      `🟢 node ${this.myId} | group ${o.group} | ${o.network.swarmKey ? 'private (swarm key)' : o.network.mode}`,
+    );
     this.logger.info(`   db address: ${db.address}`);
-    this.logger.info(`   write identity: ${a.me} | ${a.mode === 'admin' ? (a.isAdmin ? 'ADMIN' : a.canWrite ? 'granted' : 'NOT granted') : 'open group'}`);
+    this.logger.info(
+      `   write identity: ${a.me} | ${a.mode === 'admin' ? (a.isAdmin ? 'ADMIN' : a.canWrite ? 'granted' : 'NOT granted') : 'open group'}`,
+    );
     for (const addr of addressesOf(this.peer)) this.logger.info(`   listening: ${addr}`);
     if (a.mode === 'admin' && !a.canWrite) {
-      this.logger.warn(`⚠️  this node can read the group but not write to it. Ask an admin to grant write identity ${a.me}`);
+      this.logger.warn(
+        `⚠️  this node can read the group but not write to it. Ask an admin to grant write identity ${a.me}`,
+      );
     }
     this.peer.ipfs.libp2p.addEventListener('peer:connect', (evt: any) => {
       this.logger.debug?.(`🔗 connected to peer ${shortId(evt.detail?.toString?.())}`);
@@ -185,7 +209,9 @@ export class BitbreakNode extends EventEmitter {
         this.logger.error(`could not reopen working group ${id}: ${e.message}`);
       }
     }
-    this.timers.push(setInterval(() => this.tick().catch((e) => this.logger.error(`scan failed: ${e.message}`)), o.scanMs));
+    this.timers.push(
+      setInterval(() => this.tick().catch((e) => this.logger.error(`scan failed: ${e.message}`)), o.scanMs),
+    );
     // Heals entries a peer failed to verify or never saw. One small pubsub message per log.
     this.timers.push(setInterval(() => this.announce(), 15000));
     await this.tick();
@@ -196,7 +222,8 @@ export class BitbreakNode extends EventEmitter {
 
   /** Claim and run tasks of these types. Can be called more than once with different types. */
   work(options: WorkOptions) {
-    if (!options || !Array.isArray(options.types) || !options.types.length) throw new Error('work() needs a non-empty "types" array');
+    if (!options || !Array.isArray(options.types) || !options.types.length)
+      throw new Error('work() needs a non-empty "types" array');
     if (typeof options.handler !== 'function') throw new Error('work() needs a "handler" function');
     const concurrency = options.concurrency ?? 4;
     if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('"concurrency" must be a positive integer');
@@ -233,14 +260,18 @@ export class BitbreakNode extends EventEmitter {
   }
 
   /** Wait for a task to be accepted and return its result. */
-  async waitForResult(taskId: string, { timeoutMs, group }: { timeoutMs?: number; group?: string } = {}): Promise<AcceptedResult> {
+  async waitForResult(
+    taskId: string,
+    { timeoutMs, group }: { timeoutMs?: number; group?: string } = {},
+  ): Promise<AcceptedResult> {
     const rt = this.group(group);
     const t = await this.waitFor(
       () => {
         const s = rt.state.get(taskId);
         if (!s) return undefined;
         if (s.status === 'acknowledged') return s;
-        if (s.status === 'rejected' || isStuck(s, this.opts.maxAttempts)) throw new Error(`task ${taskId} ${s.status}: ${s.error || 'no reason given'}`);
+        if (s.status === 'rejected' || isStuck(s, this.opts.maxAttempts))
+          throw new Error(`task ${taskId} ${s.status}: ${s.error || 'no reason given'}`);
         return undefined;
       },
       timeoutMs,
@@ -271,7 +302,11 @@ export class BitbreakNode extends EventEmitter {
           reject(e);
         }
       }
-      if (timeoutMs) timer = setTimeout(() => (done(), reject(new Error(`timed out after ${timeoutMs}ms waiting for ${what}`))), timeoutMs);
+      if (timeoutMs)
+        timer = setTimeout(
+          () => (done(), reject(new Error(`timed out after ${timeoutMs}ms waiting for ${what}`))),
+          timeoutMs,
+        );
       this.on('state', check);
       check();
     });
@@ -302,13 +337,12 @@ export class BitbreakNode extends EventEmitter {
       }
       if (ids.length && ids.every((id) => seen.has(id))) return;
       await new Promise<void>((r) => {
-        const t = setTimeout(done, 1000);
-        const self = this;
-        function done() {
+        const done = () => {
           clearTimeout(t);
-          self.off('state', done);
+          this.off('state', done);
           r();
-        }
+        };
+        const t = setTimeout(done, 1000);
         this.once('state', done);
       });
     }
@@ -491,7 +525,9 @@ export class BitbreakNode extends EventEmitter {
       encryptionPassword: spec.password || '',
     });
     if (spec.address && db.address !== spec.address) {
-      this.logger.warn(`⚠️  [wg:${spec.id}] opened ${db.address} but the invite names ${spec.address}; the invite may be stale`);
+      this.logger.warn(
+        `⚠️  [wg:${spec.id}] opened ${db.address} but the invite names ${spec.address}; the invite may be stale`,
+      );
     }
     const rt = new GroupRuntime(this.groupCtx(), p, db, {
       group: spec.name,
@@ -524,8 +560,10 @@ export class BitbreakNode extends EventEmitter {
   /** Open a short-lived working group. Returns a line describing it; the invite is written to <dataDir>/invites. */
   async openWorkingGroup(cmd: OpenWorkingGroupOptions = {}): Promise<string> {
     const id = String(cmd.id || `wg-${randomHex(3)}`);
-    if (!/^[\w.-]{1,64}$/.test(id)) throw new Error(`working group id "${id}" must be 1-64 letters, digits, ".", "_" or "-"`);
-    if (this.registry.groups[id]) throw new Error(`working group "${id}" already exists (${this.registry.groups[id].status}); use a new id`);
+    if (!/^[\w.-]{1,64}$/.test(id))
+      throw new Error(`working group id "${id}" must be 1-64 letters, digits, ".", "_" or "-"`);
+    if (this.registry.groups[id])
+      throw new Error(`working group "${id}" already exists (${this.registry.groups[id].status}); use a new id`);
     const network = cmd.network === 'private' ? 'private' : 'public';
     const spec: WorkingGroupSpec = {
       id,
@@ -541,9 +579,22 @@ export class BitbreakNode extends EventEmitter {
       purpose: cmd.purpose || '',
     };
     const w = await this.attachWorking(spec, 'owner');
-    this.registry.groups[id] = { spec: { ...spec, address: w.rt.db.address }, role: 'owner', status: 'open', opened_at: Date.now() };
+    this.registry.groups[id] = {
+      spec: { ...spec, address: w.rt.db.address },
+      role: 'owner',
+      status: 'open',
+      opened_at: Date.now(),
+    };
     this.saveRegistry();
-    await this.root.append({ type: 'group_opened', group_id: id, address: w.rt.db.address, network, purpose: spec.purpose, by: this.myId, ts: Date.now() });
+    await this.root.append({
+      type: 'group_opened',
+      group_id: id,
+      address: w.rt.db.address,
+      network,
+      purpose: spec.purpose,
+      by: this.myId,
+      ts: Date.now(),
+    });
     const inviteDir = path.join(this.opts.dataDir, 'invites');
     fs.mkdirSync(inviteDir, { recursive: true });
     const inviteFile = path.join(inviteDir, `${id}.json`);
@@ -582,7 +633,9 @@ export class BitbreakNode extends EventEmitter {
         source_result_cid: task.result_cid,
         worker_id: task.worker_id || null,
       };
-      const cid = await putRecord(this.peer.ipfs, JSON.parse(JSON.stringify(copy)), { password: this.opts.encryptionPassword });
+      const cid = await putRecord(this.peer.ipfs, JSON.parse(JSON.stringify(copy)), {
+        password: this.opts.encryptionPassword,
+      });
       await pin(this.peer.ipfs, cid).catch(() => {});
       out.push({ task_id: task.task_id, status: 'acknowledged', result_cid: cid });
     }
@@ -599,7 +652,11 @@ export class BitbreakNode extends EventEmitter {
     let log_cid: string | undefined;
     if (cmd.include_log) {
       const entries = (await w.rt.db.all()).map((e: any) => ({ hash: e.hash, value: e.value }));
-      log_cid = await putRecord(this.peer.ipfs, { group_id: id, address: w.rt.db.address, heads, entries }, { password: this.opts.encryptionPassword });
+      log_cid = await putRecord(
+        this.peer.ipfs,
+        { group_id: id, address: w.rt.db.address, heads, entries },
+        { password: this.opts.encryptionPassword },
+      );
       await pin(this.peer.ipfs, log_cid).catch(() => {});
     }
     await this.root.append({
@@ -614,7 +671,8 @@ export class BitbreakNode extends EventEmitter {
     });
     if (this.channel) {
       for (const sol of this.channel.state.values()) {
-        if (sol.group_id === id && sol.by === this.myId && !sol.closed) await this.channelAppend({ type: 'solicitation_closed', sol_id: sol.sol_id, ts: Date.now() });
+        if (sol.group_id === id && sol.by === this.myId && !sol.closed)
+          await this.channelAppend({ type: 'solicitation_closed', sol_id: sol.sol_id, ts: Date.now() });
       }
     }
     await new Promise((r) => setTimeout(r, 1500));
@@ -638,7 +696,8 @@ export class BitbreakNode extends EventEmitter {
 
   /** Join a working group from an invite. Returns null when already joined. */
   async joinWorkingGroup(invite: Invite, how = 'invite'): Promise<string | null> {
-    if (!invite || invite.kind !== 'poc-invite' || !invite.id || !invite.name) throw new Error('not a working-group invite');
+    if (!invite || invite.kind !== 'poc-invite' || !invite.id || !invite.name)
+      throw new Error('not a working-group invite');
     const known = this.registry.groups[invite.id];
     if (known && known.spec?.name === invite.name) return null;
     const w = await this.attachWorking({ ...invite }, 'member');
@@ -649,7 +708,12 @@ export class BitbreakNode extends EventEmitter {
   }
 
   workingGroups() {
-    return [...this.working.values()].map((w) => ({ id: w.spec.id, role: w.role, network: w.spec.network, address: w.rt.db.address }));
+    return [...this.working.values()].map((w) => ({
+      id: w.spec.id,
+      role: w.role,
+      network: w.spec.network,
+      address: w.rt.db.address,
+    }));
   }
 
   private async lifecycleTick() {
@@ -665,7 +729,8 @@ export class BitbreakNode extends EventEmitter {
       if (!w.spec.auto_close || this.closing.has(id)) continue;
       const tasks = [...st.values()];
       if (!tasks.length) continue;
-      const settled = (t: TaskState) => t.status === 'acknowledged' || t.status === 'rejected' || isStuck(t, this.opts.maxAttempts);
+      const settled = (t: TaskState) =>
+        t.status === 'acknowledged' || t.status === 'rejected' || isStuck(t, this.opts.maxAttempts);
       const plansDone = [...st.plans.values()].every(
         (p) => p.completed || nextPlanAction(p, st, { maxAttempts: this.opts.maxAttempts }).action === 'blocked',
       );
@@ -700,8 +765,10 @@ export class BitbreakNode extends EventEmitter {
       const v = parseLogEntry(e);
       if (!v?.sol_id) continue;
       const s = get(v.sol_id);
-      if (v.type === 'solicitation' && !s.by) Object.assign(s, v, { applications: s.applications, invitations: s.invitations, closed: s.closed });
-      else if (v.type === 'application' && !s.applications.some((a: any) => a.write_identity === v.write_identity)) s.applications.push(v);
+      if (v.type === 'solicitation' && !s.by)
+        Object.assign(s, v, { applications: s.applications, invitations: s.invitations, closed: s.closed });
+      else if (v.type === 'application' && !s.applications.some((a: any) => a.write_identity === v.write_identity))
+        s.applications.push(v);
       else if (v.type === 'invitation') s.invitations.push(v);
       else if (v.type === 'solicitation_closed') s.closed = true;
     }
@@ -740,8 +807,16 @@ export class BitbreakNode extends EventEmitter {
       if (!w) throw new Error(`working group ${sol.group_id} is not open`);
       if (w.spec.write_access === 'admin') await w.rt.grant([app.write_identity]);
       const sealed = seal(this.inviteFor(w), app.enc_pub);
-      await this.channelAppend({ type: 'invitation', sol_id: sol.sol_id, to: app.write_identity, sealed, ts: Date.now() });
-      this.logger.info(`✉️  admitted ${shortId(app.applicant)} to working group ${sol.group_id} (solicitation ${sol.sol_id})`);
+      await this.channelAppend({
+        type: 'invitation',
+        sol_id: sol.sol_id,
+        to: app.write_identity,
+        sealed,
+        ts: Date.now(),
+      });
+      this.logger.info(
+        `✉️  admitted ${shortId(app.applicant)} to working group ${sol.group_id} (solicitation ${sol.sol_id})`,
+      );
     } finally {
       this.admitting.delete(key);
     }
@@ -798,7 +873,10 @@ export class BitbreakNode extends EventEmitter {
         if (this.registry.groups[sol.group_id]) continue;
         this.opening.add(sol.sol_id);
         try {
-          const line = await this.joinWorkingGroup(unseal(inv.sealed, this.enc.privateKey), `invited via ${sol.sol_id}`);
+          const line = await this.joinWorkingGroup(
+            unseal(inv.sealed, this.enc.privateKey),
+            `invited via ${sol.sol_id}`,
+          );
           if (line) this.logger.info(line);
         } catch (e: any) {
           this.logger.error(`could not open invitation on ${sol.sol_id}: ${e.message}`);
