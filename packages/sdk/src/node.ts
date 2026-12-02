@@ -382,6 +382,9 @@ export class BitbreakNode extends EventEmitter {
   claimExternal(taskId: string, types: string[], group?: string): Promise<ExternalClaim> {
     return this.group(group).claimExternal(taskId, types);
   }
+  dropExternal(taskId: string, group?: string) {
+    return this.group(group).dropExternal(taskId);
+  }
   heartbeatExternal(taskId: string, group?: string) {
     return this.group(group).heartbeatExternal(taskId);
   }

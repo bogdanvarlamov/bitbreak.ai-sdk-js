@@ -525,6 +525,12 @@ export class GroupRuntime {
     return task;
   }
 
+  /** Forget an external claim without writing anything, e.g. when the task was settled by someone else. */
+  dropExternal(taskId: string) {
+    this.external.delete(taskId);
+    this.inFlight.delete(taskId);
+  }
+
   async heartbeatExternal(taskId: string) {
     this.ownExternal(taskId);
     const lease = await this.heartbeat(taskId);
@@ -707,7 +713,9 @@ export class GroupRuntime {
     }
     const myTypes = this.myTypes();
     for (const task of this.state.values()) {
-      if (this.inFlight.has(task.task_id)) continue;
+      // A task this node is working on can still be delivered by another worker, and then
+      // this node may owe the receipt.
+      if (this.inFlight.has(task.task_id) && task.status !== 'completed') continue;
       let { action, reason } = evaluateTask(task, { myTypes, myId: this.ctx.myId, requesterId: this.ctx.opts.requesterId, now, maxAttempts: this.ctx.opts.maxAttempts });
       if (action === 'claim' && !this.cfg.executes) {
         action = 'skip';
