@@ -1,9 +1,10 @@
 name: Release
 
 # On main: open or update the "Version packages" pull request from pending changesets. When that
-# pull request is merged, publish the new versions to npm with provenance.
-# Needs the NPM_TOKEN secret (an npm automation token), or npm trusted publishing set up for this
-# repository and workflow.
+# pull request is merged, stage the new versions on npm with provenance (scripts/stage-publish.mjs).
+# A maintainer approves them with 2FA on npmjs.com (Staged Packages tab) before they go live.
+# After approving, run this workflow again (Run workflow, dry_run off) to create the git tags.
+# Needs the NPM_TOKEN secret: a granular token with stage-only write access to @bitbreak.
 on:
   push:
     branches: [main]
@@ -38,14 +39,17 @@ jobs:
       - name: Dry run
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: |
-          for p in sdk daemon mcp; do (cd packages/$p && npm pack --dry-run); done
+          (cd packages/sdk && npm pack --dry-run)
           npx changeset status
+          node scripts/stage-publish.mjs --dry-run
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Version pull request or publish
+      - name: Version pull request or stage
         if: github.event_name == 'push' || !inputs.dry_run
         uses: changesets/action@v1
         with:
-          publish: npx changeset publish
+          publish: node scripts/stage-publish.mjs
           title: Version packages
           commit: 'chore: version packages'
         env:

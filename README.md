@@ -2,11 +2,11 @@
 
 Run AI work on a group of machines with no server in the middle. One node posts tasks. Any node in the group that can do a task claims it, runs it, and delivers the result. The node that posted the task checks the result and accepts or rejects it. Every step is recorded in a shared, signed log that each member holds a copy of (OrbitDB on Helia and libp2p).
 
-| Package | What it is |
-|---|---|
-| [`@bitbreak/sdk`](packages/sdk) | The library: `createNode`, handlers, plans, receipt. |
-| [`@bitbreak/daemon`](packages/daemon) | A long-running node with a local control API, and the `bitbreak` CLI. |
-| [`@bitbreak/mcp`](packages/mcp) | An MCP server so existing agents (Claude Code, Kiro, Codex, Cursor) can post and do tasks. |
+This repo is [`@bitbreak/sdk`](packages/sdk): `createNode`, handlers, plans, receipt.
+
+```bash
+npm install @bitbreak/sdk
+```
 
 ```js
 import { createNode, openaiChat } from '@bitbreak/sdk';

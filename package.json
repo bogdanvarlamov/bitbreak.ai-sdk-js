@@ -8,13 +8,11 @@
     "node": ">=24"
   },
   "workspaces": [
-    "packages/sdk",
-    "packages/daemon",
-    "packages/mcp"
+    "packages/sdk"
   ],
   "scripts": {
-    "build": "tsc -b packages/sdk packages/daemon packages/mcp",
-    "clean": "tsc -b --clean packages/sdk packages/daemon packages/mcp",
+    "build": "tsc -b packages/sdk",
+    "clean": "tsc -b --clean packages/sdk",
     "typecheck": "tsc -p tsconfig.test.json",
     "lint": "eslint . && prettier --check . && npm run typecheck",
     "format": "prettier --write .",
