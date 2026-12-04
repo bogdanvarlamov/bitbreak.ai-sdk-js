@@ -1,0 +1,41 @@
+{
+  "name": "bitbreak.ai-sdk-js",
+  "private": true,
+  "type": "module",
+  "description": "bitbreak.ai JS SDK: decentralized task queue for AI workers",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/sdk",
+    "packages/daemon",
+    "packages/mcp"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/sdk packages/daemon packages/mcp",
+    "clean": "tsc -b --clean packages/sdk packages/daemon packages/mcp",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "eslint . && prettier --check . && npm run typecheck",
+    "format": "prettier --write .",
+    "test": "npm run build && node scripts/run-tests.mjs",
+    "test:live": "npm run build && node scripts/run-tests.mjs --live",
+    "test:public": "npm run build && node scripts/run-tests.mjs --public",
+    "licenses": "node scripts/check-licenses.mjs"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.1.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.4",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "classic-level@3.0.0": true
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "name": "@bitbreak/sdk",
+  "version": "0.0.0",
+  "description": "bitbreak.ai JS SDK: run and post AI work on a decentralized task queue (OrbitDB on Helia)",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bogdanvarlamov/bitbreak.ai-sdk-js.git",
+    "directory": "packages/sdk"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@helia/block-brokers": "^5.2.4",
+    "@libp2p/crypto": "^5.1.15",
+    "@libp2p/gossipsub": "^15.0.0",
+    "@libp2p/mdns": "^12.0.0",
+    "@libp2p/pnet": "^3.0.35",
+    "@multiformats/multiaddr": "^13.0.0",
+    "@orbitdb/core": "^4.0.0",
+    "@orbitdb/simple-encryption": "^0.0.2",
+    "blockstore-level": "^4.0.1",
+    "helia": "^6.1.4",
+    "multiformats": "^13.4.2"
+  }
+}
