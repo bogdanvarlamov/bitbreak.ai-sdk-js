@@ -1,14 +1,14 @@
 // Helia (IPFS) + libp2p + OrbitDB setup. Ported from the PoC's lib/node.js.
 import fs from 'node:fs';
 import path from 'node:path';
-import { bitswap } from '@helia/block-brokers';
+import { libp2pDefaults } from '@helia/libp2p';
 import { gossipsub } from '@libp2p/gossipsub';
 import { mdns } from '@libp2p/mdns';
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from '@libp2p/crypto/keys';
 import { multiaddr } from '@multiformats/multiaddr';
 import { createOrbitDB, IPFSAccessController, OrbitDBAccessController } from '@orbitdb/core';
 import { LevelBlockstore } from 'blockstore-level';
-import { createHelia, libp2pDefaults } from 'helia';
+import { createHelia } from 'helia';
 import { CID } from 'multiformats/cid';
 import * as raw from 'multiformats/codecs/raw';
 import { sha256 } from 'multiformats/hashes/sha2';
@@ -82,17 +82,25 @@ export async function createPeer(config: PeerConfig): Promise<Peer> {
     const psk = new TextEncoder().encode(`/key/swarm/psk/1.0.0/\n/base16/\n${net.swarmKey.toLowerCase()}`);
     libp2p.connectionProtector = preSharedKey({ psk });
   }
-  // A private group must not reach the public internet. Helia's defaults would ask a public
-  // delegated-routing service (HTTP) for content and fetch blocks from public HTTPS gateways
-  // alongside bitswap. Besides leaking which CIDs this node wants, those idle HTTP sockets made
-  // Node 26's fetch throw uncaught "socket idle timeout" errors. Bitswap with group peers is all
-  // a private node needs.
-  if (isPrivate) delete libp2p.services.delegatedRouting;
+  // A private group must not reach the public internet. Helia's defaults would ask public
+  // delegated-routing services (HTTP) for content and peers, and fetch blocks from public HTTPS
+  // gateways alongside bitswap. Besides leaking which CIDs this node wants, those idle HTTP sockets
+  // made Node 26's fetch throw uncaught "socket idle timeout" errors. Bitswap with group peers is
+  // all a private node needs. With no delegated routers and no gateways, Helia's HTTP layer has
+  // nowhere to send a request.
+  if (isPrivate) {
+    delete libp2p.services.delegatedPeerRouting;
+    delete libp2p.services.delegatedContentRouting;
+  }
+  const http = isPrivate ? { delegatedRouters: [], recursiveGateways: [] } : undefined;
 
   let ipfs: any;
   try {
-    ipfs = await createHelia({ libp2p, blockstore, ...(isPrivate ? { blockBrokers: [bitswap()] } : {}) } as any);
+    // Since Helia 7, createHelia returns a node that has not started yet.
+    ipfs = createHelia({ libp2p, blockstore, http } as any);
+    await ipfs.start();
   } catch (e) {
+    await ipfs?.stop().catch(() => {});
     await blockstore.close().catch(() => {});
     throw e;
   }
