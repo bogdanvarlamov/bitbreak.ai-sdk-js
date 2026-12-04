@@ -1,6 +1,6 @@
 {
   "name": "@bitbreak/sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "bitbreak.ai JS SDK: run and post AI work on a decentralized task queue (OrbitDB on Helia)",
   "license": "MIT",
   "type": "module",
