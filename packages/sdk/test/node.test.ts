@@ -26,6 +26,12 @@ describe('colony and membership calls', { concurrency: false }, () => {
     await assert.rejects(a.colony(), refused('no_colony', 'no-colony'));
     await assert.rejects(a.invite(b.key), refused('no_colony'));
     await assert.rejects(b.join(), refused('no_colony'));
+    await assert.rejects(a.tasks(), refused('no_colony'));
+    await assert.rejects(a.follow().next(), refused('no_colony'));
+    const status = await a.status();
+    assert.equal(status.key, a.key);
+    assert.equal(status.colony, null);
+    assert.equal(a.ontology().colony, null);
   });
 
   test('a founder founds a private colony, invites a founding member, which opens it and joins', T, async () => {

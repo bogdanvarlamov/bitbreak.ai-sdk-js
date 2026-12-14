@@ -18,6 +18,7 @@ export type {
   TaskSpec,
 } from './node.js';
 export { NAMED_FILTERS } from './reader.js';
+export type { FollowItem, FollowOptions } from './follow.js';
 export type {
   ClaimView,
   DeliveryView,

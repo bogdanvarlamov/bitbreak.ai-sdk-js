@@ -11,6 +11,7 @@ import { ColonyCipher } from './cipher.js';
 import { DataDir, type ColonyFile, type ColonySecret } from './datadir.js';
 import { deliver as storeOutput, toOutput } from './delivery.js';
 import { formatColonyDetails, parseColonyDetails, type ColonyDetails } from './details.js';
+import { follow as followLog, type FollowItem, type FollowOptions } from './follow.js';
 import {
   PLAN_CLOSED,
   SchemaError,
@@ -700,6 +701,16 @@ export class BitbreakNode {
       invalid: st.invalid.length,
       addresses: addressesOf(h.peer),
     };
+  }
+
+  /**
+   * Follow the colony's valid entries from a cursor, with a filter: first those the cursor's heads
+   * don't reach, in log order, then new ones as they arrive, also when they belong earlier in the
+   * log's order. Each item carries the cursor to resume from after it. `wait: false` ends the feed
+   * once the caller has every matching entry; `signal` ends it when it aborts, as does stopping the node.
+   */
+  async *follow(opts: FollowOptions = {}): AsyncGenerator<FollowItem> {
+    yield* followLog(this.need().log, this.key, opts);
   }
 
   /** The ontology this SDK implements, and the version the colony's genesis names. */

@@ -175,7 +175,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Record | `node.record(kind, content, { to?, refs? })` | |
 | Blocks | `node.putBlock(bytes)`, `node.getBlock(cid, { timeoutMs? })` | CID, bytes |
 | Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types?)`, `node.plans()`, `node.result(task, { delivery? })`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models), as plain JSON values. `task` returns null for an unknown task. `result` returns the accepted result, or with `delivery` that delivery's result, so a judge can read it before its verdict. |
-| Follow | `node.follow({ cursor?, filter? })` | An async iterator of `{ entry, cursor }` |
+| Follow | `node.follow({ cursor?, filter?, wait?, signal? })` | An async iterator of `{ entry, cursor }` |
 | Work | `node.work({ types, handler, concurrency? })` | A handle to stop serving |
 | Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging |
 | Stop | `node.stop()` | |
@@ -214,8 +214,9 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 ### Follow
 
-- A cursor is the set of log heads the caller has seen, encoded as an opaque string.
-- `follow` returns, in log order, the valid entries that aren't in the causal past of the cursor's heads, matching the filter, then waits for new ones. It walks back from the current heads and stops at entries the cursor's heads reach, so an entry that arrives late is still returned, even when it sorts before entries the caller has seen (15.4).
+- A cursor is the set of log heads the caller has seen: the heads of the entries the feed gave it, encoded as an opaque string. Every item carries the cursor to resume from after it.
+- `follow` returns, in log order, the valid entries that aren't in the causal past of the cursor's heads, matching the filter, then waits for new ones. The cursor names what the caller saw rather than a place in the log's order, so an entry that arrives late is still returned, even when it sorts before entries the caller has seen (15.4).
+- `wait: false` ends the feed once the caller has every matching entry, for callers that poll; an `AbortSignal` ends a waiting feed, and so does stopping the node.
 - An entry delivered by the feed can later become invalid when a late entry changes what came before it. Callers that need certainty read the views.
 
 ### Worker Runtime
