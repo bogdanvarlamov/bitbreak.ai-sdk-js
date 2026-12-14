@@ -4,7 +4,7 @@
 
 `@bitbreak/sdk` 0.2.0 implements BitBreak colonies as the colony design defines them for 0.2.0. A colony lives in one log. A member is the key its node made for that colony, and every node replays the log and applies an entry only if its signer was allowed to write it. A founder creates the colony and invites the other founding members, the founding members put a charter in force by signing it, members join by accepting the charter, and members work through tasks.
 
-The daemon and the MCP server are built on this SDK and have their own specs in their repositories.
+The daemon and the MCP server are built on this SDK and have their own specs in their repositories. All three share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others.
 
 **Source:** `bitbreak-colony-core/design/release-0.2.md` (decisions D14 to D19) and `bitbreak-colony-core/ontology.md` v0.2, at commit `defdcd1`. Where this document and those disagree, those win, and this document must be corrected.
 
@@ -302,3 +302,14 @@ The daemon and the MCP server are built on this SDK and have their own specs in 
 18.1 THE SDK test suite SHALL found a colony with two founding members on separate nodes, put a charter in force, invite and admit a third member, run a plan to completion, and close the colony, and SHALL check that all three nodes report the same state.
 18.2 THE SDK test suite SHALL use a node that appends entries without the writer's checks to show that each kind of entry its signer wasn't allowed to write changes no node's state.
 18.3 THE SDK test suite SHALL check, with property-based tests, that the same entries replayed in different arrival orders produce the same state.
+
+### Requirement 19: Versions
+
+**User Story:** As a user, I want every 0.2.x package to work with every other, so that I install one version line.
+
+#### Acceptance Criteria
+
+19.1 THE SDK SHALL be released as 0.2.x, and the genesis SHALL name protocol version 0.2.
+19.2 THE Node SHALL open every colony whose genesis names protocol version 0.2, whichever 0.2.x release wrote it.
+19.3 A 0.2.x release SHALL replay every entry, and accept every Node API call, that another 0.2.x release writes or makes. A change that breaks this SHALL be released as 0.3.0 of the SDK, the daemon and the MCP server together.
+19.4 THE Node SHALL report the SDK version and the protocol version it implements.

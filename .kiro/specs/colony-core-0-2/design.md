@@ -39,6 +39,7 @@ The requirements in [requirements.md](requirements.md), which follow `bitbreak-c
 | A version is identified by its proposal entry, and a signature also covers the SHA-256 of the text | Entry hashes are unique in the log; the text hash ties a signature to exact words (6.1) |
 | Lease lapse is judged by each node from the claimant's last claim or renewal | There is no trusted clock, and Replay stays clock-free (4.1, 10.4) |
 | Verdicts are given by hand unless an acceptance function is registered | The judge decides (Requirement 11, 16.4). `acceptIfChecksPass` gives 0.1's automatic behavior on request. |
+| The protocol version is the minor version line, `bitbreak/0.2` | The SDK, daemon and MCP server share the 0.2 line, so one number says what works together (Requirement 19) |
 
 ## Architecture
 
@@ -410,3 +411,4 @@ Property tests use a pure Replay over generated entry lists, with signers drawn 
 | 16. Work and verdicts a node runs on its own | Worker runtime, Judge runtime, handlers |
 | 17. The ontology | Packaging, Node API |
 | 18. Verification | Testing Strategy |
+| 19. Versions | Kind `genesis`, Storage and Network (open), Node API (`status`) |
