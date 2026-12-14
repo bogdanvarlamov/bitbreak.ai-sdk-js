@@ -61,6 +61,36 @@ export async function stopNodes(...nodes: Array<BitbreakNode | undefined>) {
   await Promise.all(nodes.filter((n) => n !== undefined).map((n) => n.stop().catch(() => {})));
 }
 
+/**
+ * Two nodes in a new private colony: A founds it, and B opens it and joins as a founding member.
+ * With a charter text, both sign it into force, so the colony is active.
+ */
+export async function twoFounders(
+  prefix: string,
+  { charter, password }: { charter?: string; password?: string } = {},
+): Promise<{ a: BitbreakNode; b: BitbreakNode; dirs: { a: string; b: string } }> {
+  const dirs = { a: tmpDir(`${prefix}-a`), b: tmpDir(`${prefix}-b`) };
+  const a = await startNode(`${prefix}-a`, dirs.a);
+  const b = await startNode(`${prefix}-b`, dirs.b);
+  await a.found({ name: prefix, private: true, password });
+  const { details } = await a.invite(b.key);
+  await b.open(details);
+  await b.join();
+  await until(async () => (await a.colony()).foundingMembers.includes(b.key), 30000, `${prefix}: A to see B join`);
+  if (charter !== undefined) {
+    const v = await a.propose({ kind: 'charter', text: charter });
+    await a.sign(v);
+    await until(async () => (await b.colony()).documents[0]?.versions.some((x) => x.id === v), 30000, 'the charter');
+    await b.sign(v);
+    await until(
+      async () => (await a.colony()).state === 'active' && (await b.colony()).state === 'active',
+      30000,
+      `${prefix}: the charter to come into force`,
+    );
+  }
+  return { a, b, dirs };
+}
+
 /** Matches a BitbreakError with this code, and this rule when one is given. */
 export const refused = (code: BitbreakErrorCode, rule?: string) => (err: unknown) =>
   err instanceof BitbreakError && err.code === code && (rule === undefined || err.rule === rule);

@@ -7,14 +7,14 @@ import { randomBytes } from 'node:crypto';
 import { ColonyCipher } from './cipher.js';
 import { DataDir, type ColonyFile, type ColonySecret } from './datadir.js';
 import { formatColonyDetails, parseColonyDetails, type ColonyDetails } from './details.js';
-import { SchemaError, buildEnvelope, type Hash, type Key } from './entries.js';
+import { SchemaError, buildEnvelope, sha256Hex, type Hash, type Key } from './entries.js';
 import { BitbreakError } from './errors.js';
 import { ColonyLog } from './log.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
 import { ONTOLOGY_SHA256 } from './ontology.js';
 import { resolveOptions, type Logger, type NodeOptions, type ResolvedOptions } from './options.js';
 import { colonyView, joinRefs, usableInvitation, type ColonyView } from './reader.js';
-import { isActiveMember } from './replay.js';
+import { isActiveMember, type ColonyState, type VersionInfo } from './replay.js';
 import { PROTOCOL } from './version.js';
 import { Writer, type Draft } from './writer.js';
 
@@ -32,6 +32,16 @@ export interface FoundOptions {
 export interface OpenOptions {
   /** How long to wait for the colony's nodes to send its log. Defaults to 30000. */
   timeoutMs?: number;
+}
+
+export interface ProposeOptions {
+  /** The document kind: `charter`, `closure`, or a kind the colony names, such as `playbook`. */
+  kind: string;
+  text: string;
+  /** The version it replaces. Defaults to the version in force; `null` for none. */
+  replaces?: Hash | null;
+  /** Closures only: whether the colony is `done` or `dissolved`. */
+  reason?: 'done' | 'dissolved';
 }
 
 /** A colony this node holds, with its network, log and Writer. */
@@ -200,6 +210,45 @@ export class BitbreakNode {
     return this.writer().write({ kind: 'member.leave' });
   }
 
+  // ---- documents ----------------------------------------------------------------------------------
+  // A proposal carries its version's whole text, and OrbitDB keeps every entry it adds to the log on
+  // this node's storage, pinned. So the text of every version, in force, waiting or decided, is read
+  // from this node alone, also after a restart with no other node online (6.11).
+
+  /**
+   * Propose a version of a document. `replaces` defaults to the version in force, which a new
+   * version must replace; `null` proposes a first version. A closure carries its `reason`.
+   */
+  async propose({ kind, text, replaces, reason }: ProposeOptions): Promise<Hash> {
+    return this.writer().write((st) => {
+      const old = replaces === undefined ? (st.documents.get(kind)?.inForce ?? null) : replaces;
+      const refs: Record<string, Hash> = old ? { replaces: old } : {};
+      return {
+        kind: 'doc.propose',
+        refs,
+        body: { doc: kind, text, sha256: typeof text === 'string' ? sha256Hex(text) : undefined, reason },
+      };
+    });
+  }
+
+  /** Sign a version, which also signs the SHA-256 of its text. */
+  async sign(version: Hash): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'doc.sign',
+      refs: { version },
+      body: { sha256: versionOf(st, version).sha256 },
+    }));
+  }
+
+  /** Decline a version, with a reason. */
+  async decline(version: Hash, reason: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'doc.decline',
+      refs: { version },
+      body: { sha256: versionOf(st, version).sha256, reason },
+    }));
+  }
+
   // ---- reading ------------------------------------------------------------------------------------
 
   /** The colony: its state, the charter and the other documents, members and roles. */
@@ -295,6 +344,16 @@ export class BitbreakNode {
     this.lifecycle = run.catch(() => {});
     return run;
   }
+}
+
+/** A version by its id, or `invalid_reference`. */
+function versionOf(st: ColonyState, id: Hash): VersionInfo {
+  const v = typeof id === 'string' ? st.versions.get(id) : undefined;
+  if (!v)
+    throw new BitbreakError('invalid_reference', `${id} is not a document version in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return v;
 }
 
 /** Check an entry's schema before anything is created for it. */

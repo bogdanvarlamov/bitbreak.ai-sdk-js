@@ -5,7 +5,7 @@ export { BitbreakError } from './errors.js';
 export type { BitbreakErrorCode, BitbreakErrorOptions } from './errors.js';
 export { ontologyText, ontologyHash, ONTOLOGY_SHA256, ONTOLOGY_SOURCE } from './ontology.js';
 export { createNode, BitbreakNode } from './node.js';
-export type { FoundOptions, OpenOptions } from './node.js';
+export type { FoundOptions, OpenOptions, ProposeOptions } from './node.js';
 export { formatColonyDetails, parseColonyDetails } from './details.js';
 export type { ColonyDetails } from './details.js';
 export type { ColonyView, DocumentView, VersionView } from './reader.js';
