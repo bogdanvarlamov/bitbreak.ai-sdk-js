@@ -6,6 +6,9 @@ import type { ClaimInfo } from './replay.js';
 /** How long past a lease's end this node still treats the claim as live. */
 export const LEASE_GRACE_MS = 30_000;
 
+/** The lease a claim asks for when the caller names none. */
+export const DEFAULT_LEASE_MS = 300_000;
+
 /** When a claim's lease ends by its claimant's clock: its last claim or renewal, plus the lease length. */
 export function leaseEnd(c: ClaimInfo): number {
   return c.lastRenewal.ts + c.lastRenewal.leaseMs;

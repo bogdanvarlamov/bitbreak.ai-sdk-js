@@ -3,7 +3,7 @@
 import { DataDir } from '../src/datadir.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from '../src/network.js';
 import { resolveOptions, type Logger } from '../src/options.js';
-import type { Key } from '../src/index.js';
+import { BitbreakError, createNode, type BitbreakErrorCode, type BitbreakNode, type Key } from '../src/index.js';
 import { tmpDir } from './colony.js';
 
 /** Collects log lines; prints them when BITBREAK_TEST_LOG=1. */
@@ -47,6 +47,23 @@ export function tcpAddress(p: TestPeer): string {
 export async function stopPeers(...peers: Array<TestPeer | undefined>) {
   await Promise.all(peers.filter((p) => p !== undefined).map((p) => stopPeer(p.peer).catch(() => {})));
 }
+
+/** A node on loopback, with free ports and no LAN discovery, on a new data dir unless given one. */
+export function startNode(name: string, dataDir = tmpDir(name)): Promise<BitbreakNode> {
+  return createNode({
+    dataDir,
+    network: { mdns: false, tcpPort: 0, wsPort: 0, listenHost: '127.0.0.1' },
+    logger: testLogger(name),
+  });
+}
+
+export async function stopNodes(...nodes: Array<BitbreakNode | undefined>) {
+  await Promise.all(nodes.filter((n) => n !== undefined).map((n) => n.stop().catch(() => {})));
+}
+
+/** Matches a BitbreakError with this code, and this rule when one is given. */
+export const refused = (code: BitbreakErrorCode, rule?: string) => (err: unknown) =>
+  err instanceof BitbreakError && err.code === code && (rule === undefined || err.rule === rule);
 
 export async function until<T>(
   fn: () => T | undefined | false | null | Promise<T | undefined | false | null>,

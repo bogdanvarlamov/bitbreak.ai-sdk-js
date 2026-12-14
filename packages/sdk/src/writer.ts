@@ -47,21 +47,20 @@ export class Writer {
     return run;
   }
 
+  /**
+   * Check an entry as write() would, against the state replayed now, without appending it. Throws
+   * the error write() would throw. Callers use it before work that must not happen for a refused
+   * entry, such as storing a result; write() checks again.
+   */
+  async check(draft: Draft | ((st: ColonyState) => Draft)): Promise<ColonyState> {
+    const st = await this.log.refresh();
+    this.prepare(draft, st);
+    return st;
+  }
+
   private async writeNow(draft: Draft | ((st: ColonyState) => Draft)): Promise<Hash> {
     const st = await this.log.refresh();
-    const env = this.envelope(typeof draft === 'function' ? draft(st) : draft, st);
-    if (env.kind === 'doc.propose' && env.body.doc === 'charter') {
-      const rules = parseRules(env.body.text);
-      if (!rules.ok)
-        throw new BitbreakError('invalid_rules', `the charter's rules can't be read: ${rules.error}`, {
-          rule: 'invalid-rules',
-          details: { error: rules.error },
-        });
-    }
-    const v = check(st, this.key, env);
-    if (v) throw new BitbreakError(v.code, v.message ?? `the entry breaks ${v.rule}`, { rule: v.rule });
-    this.nodeChecks(st, env);
-
+    const env = this.prepare(draft, st);
     const hash = await this.log.append(env);
     const after = await this.log.refresh();
     const invalid = after.invalid.find((e) => e.hash === hash);
@@ -74,6 +73,23 @@ export class Writer {
       );
     }
     return hash;
+  }
+
+  /** Build the entry and run every check on it: the schema, the charter's rules, the guard and the node's own. */
+  private prepare(draft: Draft | ((st: ColonyState) => Draft), st: ColonyState): Envelope {
+    const env = this.envelope(typeof draft === 'function' ? draft(st) : draft, st);
+    if (env.kind === 'doc.propose' && env.body.doc === 'charter') {
+      const rules = parseRules(env.body.text);
+      if (!rules.ok)
+        throw new BitbreakError('invalid_rules', `the charter's rules can't be read: ${rules.error}`, {
+          rule: 'invalid-rules',
+          details: { error: rules.error },
+        });
+    }
+    const v = check(st, this.key, env);
+    if (v) throw new BitbreakError(v.code, v.message ?? `the entry breaks ${v.rule}`, { rule: v.rule });
+    this.nodeChecks(st, env);
+    return env;
   }
 
   private envelope(d: Draft, st: ColonyState): Envelope {

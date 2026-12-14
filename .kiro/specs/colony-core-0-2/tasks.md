@@ -42,7 +42,7 @@ Build `@bitbreak/sdk` 0.2.0 on branch `v0.2.0`, which starts from the released 0
   - [x] 5.4 Implement the Writer: build envelopes, run the kind's guard against the current state, add the node-side checks (live leases, task checks on acceptance, unreadable rules), serialize appends, wait for Replay, and throw `BitbreakError` with its codes. _Requirements: 4.8, 7.4, 10.4, 11.2_
 
 - [ ] 6. Node API and reading
-  - [ ] 6.1 Implement the colony and membership calls: `createNode`, `key`, `found`, `open`, `invite`, `join` and `leave`, with colony details as one string. _Requirements: 1.3, 2.1, 2.5, 3.1, 5.1, 5.4, 5.5, 5.7_
+  - [x] 6.1 Implement the colony and membership calls: `createNode`, `key`, `found`, `open`, `invite`, `join` and `leave`, with colony details as one string. _Requirements: 1.3, 2.1, 2.5, 3.1, 5.1, 5.4, 5.5, 5.7_
   - [ ] 6.2 Implement the document calls `propose`, `sign` and `decline`, keeping the text of versions in force or waiting on the node's storage. _Requirements: 6.1, 6.4, 6.11_
   - [ ] 6.3 Implement the task calls `post`, `claim`, `renew`, `release`, `fail`, `deliver` (which stores the result first), `judge` and `withdraw`; the plan helpers `postPlan`, `addToPlan` and `closePlan`, with inputs named by label and posted in dependency order; `record`; and `putBlock` and `getBlock`, with CID checks, a time limit and keeping delivered and accepted blocks. _Requirements: 9.1, 9.2, 10.1, 10.8, 10.11, 11.1, 12.4, 13.1, 14.1, 14.2, 14.3, 14.4_
   - [ ] 6.4 Implement the views `colony`, `task`, `tasks`, `claimable` (with local lease lapse and its grace), `plans`, `result`, `needs`, `entries` with filters and named filters, `invalid`, `status` and `ontology`. _Requirements: 3.4, 4.9, 15.1, 15.2, 15.3, 15.5, 15.6, 17.2, 19.4_

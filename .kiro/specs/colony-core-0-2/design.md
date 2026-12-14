@@ -95,6 +95,7 @@ flowchart LR
 | `network` | Reused, changed | Helia, libp2p, private networks, OrbitDB. Changes: open write access, the log name with founder and nonce, one colony per data dir. |
 | `delivery`, `blocks` | Reused | Result records, inline text or separate blocks, encrypted with the colony cipher when the colony has a password |
 | `datadir`, `errors` | New | The data dir and the colony it holds; `BitbreakError` |
+| `details` | New | Colony details, written and read as one string |
 | `cipher` | New | The colony cipher, which a password encrypts entries and blocks with (see Storage and Network) |
 | `log` | New | Replay wired to the log: signers' keys, debounced replays, and the checks on open that need the entries |
 | `leases` | New | Lease lapse by the node's clock, with its grace, for the Writer, the Reader and the worker runtime |
@@ -158,9 +159,9 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | --- | --- | --- |
 | Create identity | `createNode({ dataDir, network?, logger? })`, then `node.key` | The member key, before any colony exists |
 | Found | `node.found({ name, private?, password? })` | Colony details |
-| Open | `node.open(details)` | The colony's state once synced |
+| Open | `node.open(details, { timeoutMs? })` | The colony's state once synced: OrbitDB adds a head only with every entry before it, so once the log holds the genesis it holds what the colony's nodes sent. A data dir that holds a colony opens it again on `createNode`. |
 | Invite | `node.invite(key)` | The invitation, and colony details to pass on |
-| Join | `node.join()` | Uses this key's invitation, and names the charter in force |
+| Join | `node.join({ name? })` | Uses this key's invitation, and names the charter in force |
 | Leave | `node.leave()` | |
 | Propose | `node.propose({ kind, text, replaces? })` | Version id |
 | Sign, decline | `node.sign(version)`, `node.decline(version, reason)` | |
@@ -311,7 +312,7 @@ Unchanged from 0.1: a block holding the task, the content type, inline text up t
 
 ### Colony Details
 
-What an inviter passes to an invitee: `address`, `name`, `founder`, `bootstrap` (the inviter's addresses), and for a private colony `networkKey` and `password`. The SDK reads and writes it as one string, so it can travel as a file or a link.
+What an inviter passes to an invitee: `protocol`, `address`, `name`, `founder`, `bootstrap` (the inviter's addresses), for a private colony `networkKey`, and for a colony with a password `password`, since nobody can read such a colony without it, private or not. The SDK reads and writes it as one string, `bitbreak-colony:` followed by the JSON in base64url, so it can travel as a file or a link. Details of another protocol version are refused with `unsupported_protocol` before the node connects.
 
 ## Error Handling
 
@@ -325,6 +326,7 @@ What an inviter passes to an invitee: `address`, `name`, `founder`, `bootstrap` 
 | The password can't decrypt the log, or the colony has a password and none was given, or has none and one was given | `wrong_password` (3.3) |
 | No reachable node has the colony's log when a node opens it | `block_not_found`, rule `colony-unreachable` |
 | The data dir holds another colony | `colony_mismatch`, naming it (1.4) |
+| A call needs a colony and the node holds none yet | `no_colony` |
 | No reachable node has a block | `block_not_found` after `timeoutMs`, default 15 s (14.2) |
 | A fetched block doesn't match its CID | Discarded, and the fetch goes on with other nodes (14.3) |
 | An entry fails on replay | Recorded in `node.invalid()` with its rule; never thrown (4.2, 4.9) |

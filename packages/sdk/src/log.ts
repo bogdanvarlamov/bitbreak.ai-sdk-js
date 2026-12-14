@@ -16,15 +16,28 @@ const DEBOUNCE_MS = 50;
 /** How long a node waits, after a message it couldn't decrypt and with nothing read, to report a wrong password. */
 const WRONG_PASSWORD_AFTER_MS = 2000;
 
+/** The causal links between a log's entries, which the follow feed walks. */
+export interface LogGraph {
+  /** Each entry's `next` entries: the log's heads when its writer wrote it. */
+  next: Map<Hash, Hash[]>;
+  /** The entries that no other entry names as `next`. */
+  heads: Hash[];
+}
+
 export class ColonyLog {
   /** The state Replay computed the last time it ran. */
   state: ColonyState;
+  /** The log's causal links at the last replay. Always from the same entries as `state`. */
+  graph: LogGraph = { next: new Map(), heads: [] };
+  /** How many times Replay has run. */
+  replays = 0;
   /** What keeps this node from reading the colony, once found. */
   problem: BitbreakError | null = null;
   /** How many entries the log held at the last replay. */
   size = 0;
   private readonly signers = new Map<string, Key>();
   private readonly listeners = new Set<(st: ColonyState) => void>();
+  private readonly waiters = new Set<() => void>();
   private dirty = true;
   private queue: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
@@ -105,6 +118,24 @@ export class ColonyLog {
   }
 
   /**
+   * Wait until Replay has run more than `after` times. Resolves true then, and false when the log
+   * closes or `signal` aborts first.
+   */
+  changed(after: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.replays > after) return Promise.resolve(true);
+    if (this.closed || signal?.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = () => {
+        this.waiters.delete(done);
+        signal?.removeEventListener('abort', done);
+        resolve(this.replays > after);
+      };
+      this.waiters.add(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  /**
    * Wait until the log holds its genesis, for up to `timeoutMs`. True once it does; false when the
    * time runs out with nothing to read. Throws `unsupported_protocol` when the genesis names another
    * protocol version, and `wrong_password` when the node can't decrypt what the colony's nodes send.
@@ -134,6 +165,7 @@ export class ColonyLog {
     if (this.timer) clearTimeout(this.timer);
     this.handle.db.events.off('update', this.onUpdate);
     this.listeners.clear();
+    for (const done of [...this.waiters]) done();
     await this.handle.close();
   }
 
@@ -148,15 +180,24 @@ export class ColonyLog {
   private async replayNow() {
     const entries = await this.handle.db.log.values();
     const raw: RawEntry[] = [];
+    const next = new Map<Hash, Hash[]>();
+    const named = new Set<Hash>();
     for (const e of entries) {
       raw.push({
         hash: e.hash,
         signer: await this.signer(e.identity),
         payload: e.payload?.op === 'ADD' ? e.payload.value : undefined,
       });
+      const n: Hash[] = Array.isArray(e.next) ? e.next : [];
+      next.set(e.hash, n);
+      for (const h of n) named.add(h);
     }
+    // State and graph change together, so a reader that takes both at once sees one set of entries.
     this.size = entries.length;
     this.state = replay(this.founder, raw);
+    this.graph = { next, heads: entries.filter((e: any) => !named.has(e.hash)).map((e: any) => e.hash) };
+    this.replays++;
+    for (const done of [...this.waiters]) done();
     const g = this.state.genesis;
     if (g && g.protocol !== PROTOCOL && !this.problem) {
       this.problem = new BitbreakError(

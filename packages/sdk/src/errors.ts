@@ -10,7 +10,9 @@ export type BitbreakErrorCode =
   | 'unsupported_protocol'
   | 'wrong_password'
   | 'colony_mismatch'
-  | 'block_not_found';
+  | 'block_not_found'
+  | 'no_colony'
+  | 'not_found';
 
 export interface BitbreakErrorOptions {
   /** The protocol rule that refused the call. */
