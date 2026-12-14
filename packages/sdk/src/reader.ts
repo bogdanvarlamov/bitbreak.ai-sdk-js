@@ -400,7 +400,7 @@ export interface NeedsView {
 }
 
 /** Whether `key` may judge a delivery now: Replay's guard for a verdict allows it. */
-function mayJudge(st: ColonyState, key: Key, delivery: Hash): boolean {
+export function mayJudge(st: ColonyState, key: Key, delivery: Hash): boolean {
   return check(st, key, buildEnvelope('task.judge', { delivery }, { verdict: 'send-back', checks: [] })) === null;
 }
 

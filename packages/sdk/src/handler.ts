@@ -94,5 +94,11 @@ export type AcceptVerdict = boolean | { verdict: Verdict; note?: string };
 /** Decides a verdict after the task's checks passed. Runs only on the judge's node. */
 export type AcceptFn = (result: Result, task: Task) => AcceptVerdict | Promise<AcceptVerdict>;
 
+export interface JudgeWithOptions {
+  /** The worker types whose tasks this function judges. Omitted, it judges tasks of every type. */
+  types?: string[];
+  accept: AcceptFn;
+}
+
 /** Accept every delivery that passes the task's checks. */
 export const acceptIfChecksPass: AcceptFn = () => true;

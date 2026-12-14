@@ -23,7 +23,8 @@ import {
   type Verdict,
 } from './entries.js';
 import { BitbreakError } from './errors.js';
-import type { HandlerResult, Registration, WorkOptions } from './handler.js';
+import type { AcceptFn, HandlerResult, JudgeWithOptions, Registration, WorkOptions } from './handler.js';
+import { JudgeRuntime, type Review } from './judging.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
@@ -118,6 +119,14 @@ export interface TaskSpec {
   replaces?: TaskRef;
 }
 
+export interface PostOptions {
+  /**
+   * An acceptance function for this task's deliveries. This node runs it when its member judges the
+   * task, ahead of the functions registered with judgeWith().
+   */
+  accept?: AcceptFn;
+}
+
 export interface JudgeOptions {
   verdict: Verdict;
   note?: string;
@@ -210,6 +219,7 @@ export class BitbreakNode {
   private lifecycle: Promise<unknown> = Promise.resolve();
   private stopped = false;
   private readonly worker: WorkerRuntime;
+  private readonly judging: JudgeRuntime;
 
   private constructor(
     private readonly opts: ResolvedOptions,
@@ -217,6 +227,13 @@ export class BitbreakNode {
     /** This node's member key. It signs every entry the node writes. */
     readonly key: Key,
   ) {
+    this.judging = new JudgeRuntime({
+      key,
+      logger: opts.logger,
+      judgedFile: dataDir.judgedFile,
+      review: (delivery) => this.review(delivery, BLOCK_TIMEOUT_MS),
+      verdict: (review, verdict, note) => this.giveVerdict(review, verdict, note),
+    });
     this.worker = new WorkerRuntime({
       key,
       logger: opts.logger,
@@ -410,9 +427,16 @@ export class BitbreakNode {
 
   // ---- tasks ----------------------------------------------------------------------------------------
 
-  /** Post a task. Returns its id. The node names the charter in force, which the task runs under. */
-  async post(task: TaskSpec): Promise<Hash> {
-    return this.writer().write((st) => this.postDraft(st, task));
+  /**
+   * Post a task. Returns its id. The node names the charter in force, which the task runs under.
+   * `accept` registers an acceptance function for the task's deliveries.
+   */
+  async post(task: TaskSpec, { accept }: PostOptions = {}): Promise<Hash> {
+    if (accept !== undefined && typeof accept !== 'function')
+      throw new BitbreakError('bad_request', 'accept is an acceptance function', { rule: 'invalid-options' });
+    const id = await this.writer().write((st) => this.postDraft(st, task));
+    if (accept) this.judging.forTask(id, accept);
+    return id;
   }
 
   /** Claim a task under a lease, which uses one of its attempts. Returns the claim's id. */
@@ -495,22 +519,9 @@ export class BitbreakNode {
    * verdict, and refuses to accept a delivery that fails them. It keeps the blocks it accepts.
    */
   async judge(delivery: Hash, { verdict, note, timeoutMs = BLOCK_TIMEOUT_MS }: JudgeOptions): Promise<Hash> {
-    const h = this.need();
-    const draft = (checks: Check[]): Draft => ({
-      kind: 'task.judge',
-      refs: { delivery },
-      body: { verdict, checks, note },
-    });
     // Refuse before fetching anything when this member can't judge the delivery.
-    const { t, d } = deliveryInfo(await h.writer.check(draft([])), delivery);
-    const loaded = await this.loadResult(d, timeoutMs);
-    // A verdict names each check in at most 200 characters, so a long `contains` or `regex` is cut.
-    const checks = runChecks(loaded.input, t.checks).map((c) =>
-      c.name.length > MAX_CHECK_NAME ? { ...c, name: c.name.slice(0, MAX_CHECK_NAME) } : c,
-    );
-    const hash = await h.writer.write(draft(checks));
-    if (verdict === 'accept') await this.keep([d.result, loaded.record?.delivery?.artifact_cid]);
-    return hash;
+    await this.writer().check(verdictDraft(delivery, verdict, note, []));
+    return this.giveVerdict(await this.review(delivery, timeoutMs), verdict, note);
   }
 
   /** Take back a task this member posted, before it is settled. */
@@ -650,16 +661,7 @@ export class BitbreakNode {
       throw new BitbreakError('block_not_found', `the result of ${t.label} can't be read: ${artifact.error}`, {
         rule: 'block-not-found',
       });
-    return {
-      task: t.id,
-      label: t.label,
-      delivery: d.id,
-      result: d.result,
-      contentType: artifact.contentType,
-      bytes: artifact.bytes,
-      text: artifact.text,
-      record,
-    };
+    return toResult(t, d, record, artifact);
   }
 
   /**
@@ -739,11 +741,27 @@ export class BitbreakNode {
     return this.worker.add(options);
   }
 
+  /**
+   * Judge deliveries automatically with an acceptance function: for the tasks of the given worker
+   * types, or of every type. For each current delivery this node's member judges, the node uses the
+   * function given to post() for the task, else one registered here for its worker type, else one
+   * registered for every type. It fetches the result and runs the task's checks first, and sends
+   * back a delivery that fails them with the failed checks as the note; otherwise the function's
+   * answer is the verdict. It judges each delivery once, also across restarts: one whose function
+   * fails, or whose judging the node's stop interrupts, waits in needs() for a person. Callable
+   * before the node holds a colony. Returns a handle whose stop() ends this registration.
+   */
+  judgeWith(options: JudgeWithOptions): Registration {
+    if (this.stopped) throw new Error('the node has stopped');
+    return this.judging.add(options);
+  }
+
   /** Stop the node: its handlers, which give back the tasks they hold, then its log, its network and its storage. */
   async stop(): Promise<void> {
     return this.serial(async () => {
       if (this.stopped) return;
       await this.worker.stop();
+      await this.judging.stop();
       this.stopped = true;
       const h = this.held;
       this.held = null;
@@ -760,6 +778,7 @@ export class BitbreakNode {
   private hold(h: Held) {
     this.held = h;
     this.worker.attach(h.log);
+    this.judging.attach(h.log);
   }
 
   /** Open the colony the data dir holds, as on a restart. Its log is on this node's storage. */
@@ -830,6 +849,29 @@ export class BitbreakNode {
         rule: 'invalid-reference',
       });
     return t;
+  }
+
+  /** Fetch a delivery's result and run its task's checks on it, as a verdict records them. */
+  private async review(delivery: Hash, timeoutMs: number): Promise<Review> {
+    const { t, d } = deliveryInfo(await this.state(), delivery);
+    const { record, artifact, input } = await this.loadResult(d, timeoutMs);
+    // A verdict names each check in at most 200 characters, so a long `contains` or `regex` is cut.
+    const checks = runChecks(input, t.checks).map((c) =>
+      c.name.length > MAX_CHECK_NAME ? { ...c, name: c.name.slice(0, MAX_CHECK_NAME) } : c,
+    );
+    return {
+      delivery: d.id,
+      checks,
+      result: record && artifact?.ok ? toResult(t, d, record, artifact) : null,
+      keep: [d.result, record?.delivery?.artifact_cid],
+    };
+  }
+
+  /** Append a verdict on a reviewed delivery, with the review's checks, and keep the blocks it accepts. */
+  private async giveVerdict(r: Review, verdict: Verdict, note?: string): Promise<Hash> {
+    const hash = await this.writer().write(verdictDraft(r.delivery, verdict, note, r.checks));
+    if (verdict === 'accept') await this.keep(r.keep);
+    return hash;
   }
 
   /** Fetch a delivery's result record and output, and what the task's checks need to know of them. */
@@ -951,6 +993,24 @@ function planOrder(tasks: TaskSpec[]): TaskSpec[] {
   };
   for (const t of tasks) visit(t);
   return order;
+}
+
+function verdictDraft(delivery: Hash, verdict: Verdict, note: string | undefined, checks: Check[]): Draft {
+  return { kind: 'task.judge', refs: { delivery }, body: { verdict, checks, note } };
+}
+
+/** A delivery's result, as readers and acceptance functions see it. */
+function toResult(t: TaskInfo, d: DeliveryInfo, record: ResultRecord, artifact: Artifact): Result {
+  return {
+    task: t.id,
+    label: t.label,
+    delivery: d.id,
+    result: d.result,
+    contentType: artifact.contentType,
+    bytes: artifact.bytes,
+    text: artifact.text,
+    record,
+  };
 }
 
 /** A task by its id or its poster and label, or `invalid_reference`. */

@@ -114,6 +114,9 @@ export const stateOf = (n: BitbreakNode): ColonyState => (n as any).held.log.sta
 /** Whether a node has replayed an entry and found it valid. */
 export const replayed = (n: BitbreakNode, hash: Hash): boolean => stateOf(n).kinds.has(hash);
 
+/** The lines a node started by startNode has logged. */
+export const logLines = (n: BitbreakNode): string[] => (n as any).opts.logger.lines;
+
 /** Matches a BitbreakError with this code, and this rule when one is given. */
 export const refused = (code: BitbreakErrorCode, rule?: string) => (err: unknown) =>
   err instanceof BitbreakError && err.code === code && (rule === undefined || err.rule === rule);

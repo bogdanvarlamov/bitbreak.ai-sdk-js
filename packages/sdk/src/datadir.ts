@@ -10,6 +10,7 @@
 //   orbitdb/keystore/   the member key, in OrbitDB's keystore
 //   orbitdb/<address>/  the log's heads and index
 //   blocks/             the blockstore: log entries, identities and blocks
+//   judged.txt          the deliveries the judge runtime has judged, one hash per line
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -70,6 +71,11 @@ export class DataDir {
 
   get transportKeyFile(): string {
     return path.join(this.path, 'libp2p.key');
+  }
+
+  /** The deliveries the judge runtime has judged, so that it judges each once, also across restarts. */
+  get judgedFile(): string {
+    return path.join(this.path, 'judged.txt');
   }
 
   /**

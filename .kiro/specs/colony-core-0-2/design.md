@@ -177,7 +177,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types?)`, `node.plans()`, `node.result(task, { delivery? })`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models), as plain JSON values. `task` returns null for an unknown task. `result` returns the accepted result, or with `delivery` that delivery's result, so a judge can read it before its verdict. |
 | Follow | `node.follow({ cursor?, filter?, wait?, signal? })` | An async iterator of `{ entry, cursor }` |
 | Work | `node.work({ types, handler, concurrency?, leaseMs?, scanMs? })` | A handle to stop serving. Callable before the node holds a colony; serving starts once it does. |
-| Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging |
+| Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging. Without `types`, it judges tasks of every type. Callable before the node holds a colony. |
 | Stop | `node.stop()` | |
 
 `task` in `node.post` holds: `label`, `worker_type` or `to`, `instructions`, `data`, `inputs`, `checks`, `attempts` (default 3), `judge` (a key or `role:<name>`), and optionally `plan` and `replaces`. The node fills in `under`. Methods that take a task accept its id or `<poster key>/<label>` (9.2), and an input can also be a label of the poster's own tasks. A claim's lease defaults to 5 minutes, and a renewal keeps the lease length unless given one: `node.renew(claim, { leaseMs? })`. `node.judge` also takes `timeoutMs` for fetching the result, and `node.withdraw(task, reason?)` an optional reason.
@@ -232,14 +232,15 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 ### Judge Runtime
 
-- For each current delivery with no verdict that this node's key judges, picks the acceptance function: the one given to `post`, else one registered with `judgeWith` for the task's worker type, else none.
-- With a function: fetches the result, runs the task's checks, and sends back a delivery that fails them, with the failed checks as the note. Otherwise it calls the function and appends its verdict.
-- Without one, the delivery waits in Needs You for a person or an agent.
-- Keyed by delivery hash, so it never judges a delivery twice, including after a restart.
+- For each current delivery with no verdict that this node's key judges, picks the acceptance function: the one given to `post`, else one registered with `judgeWith` for the task's worker type, else one registered with `judgeWith` without types, else none.
+- With a function: fetches the result, runs the task's checks, and sends back a delivery that fails them, with the failed checks as the note. Otherwise it calls the function and appends its verdict: `true` accepts, `false` rejects, and `{ verdict, note? }` gives that verdict.
+- Without one, the delivery waits in Needs You for a person or an agent. So does a delivery whose function throws or answers with something that isn't a verdict, which the node logs.
+- Keyed by delivery hash, so it never judges a delivery twice, including after a restart: before it gives a verdict or calls the function, it appends the delivery's hash to `judged.txt` in the data dir, and it never takes up a delivery listed there. A delivery whose judging the node's stop interrupts therefore waits for a person.
+- Acceptance functions live in the node's memory: after a restart, the caller registers them again, and a task's own function is gone.
 
 ### Storage and Network
 
-- **Data dir:** the OrbitDB keystore (the member key), the libp2p key, the blockstore, the log storage, `colony.json` (address, name, founder, whether the colony is private or has a password, and the addresses to dial) and `colony.secret.json` (network key and password). The data dir is readable only by the operator's account: mode 700 on POSIX, and on Windows an owner-only ACL that its contents inherit; `colony.secret.json` also gets its own. A data dir holds at most one colony (1.4).
+- **Data dir:** the OrbitDB keystore (the member key), the libp2p key, the blockstore, the log storage, `colony.json` (address, name, founder, whether the colony is private or has a password, and the addresses to dial), `colony.secret.json` (network key and password) and `judged.txt` (the deliveries the judge runtime took up). The data dir is readable only by the operator's account: mode 700 on POSIX, and on Windows an owner-only ACL that its contents inherit; `colony.secret.json` also gets its own. A data dir holds at most one colony (1.4).
 - **Log:** an OrbitDB `events` database named `bitbreak/0.2/<founder key>/<nonce>`, with `IPFSAccessController({ write: ['*'] })`, and with OrbitDB's entry encryption, using the colony cipher, when the colony has a password. The log's manifest records whether it has one, so a node opening it can refuse a missing password, or one the colony doesn't have, before it syncs anything.
 - **Password:** the colony cipher is AES-256-GCM with a key derived by scrypt from the password and the log's address, and a new random IV for every entry and block. The SDK doesn't use `@orbitdb/simple-encryption` 0.0.2, which encrypts every message with the same key and IV until it has encrypted 32000 of them; with AES-GCM that exposes the messages and lets their tags be forged.
 - **Network:** public colonies use the public IPFS network; private colonies use the network key as a libp2p private-network key, with mDNS and the bootstrap addresses from the colony details.
