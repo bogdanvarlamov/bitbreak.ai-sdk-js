@@ -66,7 +66,7 @@ Sub-tasks 5.5 and 6.7 were added after task 9, from the user's decisions on find
   - [x] 9.3 Test late entries across nodes: a node cut off from the others writes entries, reconnects, and the other nodes' state and follow feeds include them. _Requirements: 4.5, 15.4_
 
 - [ ] 10. Documentation and release
-  - [ ] 10.1 Rewrite the SDK README around the operations, with a founding walkthrough and the handler and judge APIs, and replace the 0.1 haiku example (removed in task 1.1) with a 0.2 one. _Requirements: 1.3, 2.1, 16.1, 16.4_
+  - [x] 10.1 Rewrite the SDK README around the operations, with a founding walkthrough and the handler and judge APIs, and replace the 0.1 haiku example (removed in task 1.1) with a 0.2 one. _Requirements: 1.3, 2.1, 16.1, 16.4_
   - [ ] 10.2 Prepare the 0.2.0 release by hand, with no automatic version bumps: keep the package version at 0.2.0, as task 1.1 set it, and write the 0.2.0 entry in `CHANGELOG.md`, stating the 0.2 version line rule. Remove the changesets versioning: the `.changeset` directory, the `@changesets/cli` dependency and the changesets steps in the release workflow. Have the release workflow publish the committed version without bumping it, staged for 2FA approval by `scripts/stage-publish.mjs`. _Requirements: 19.1, 19.3_
 
 - [ ] 11. Checkpoint: build, lint, every test and the license check pass on Node 24.
