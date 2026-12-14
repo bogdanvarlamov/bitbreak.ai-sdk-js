@@ -58,6 +58,7 @@ export function command(options: CommandOptions): Handler {
   const format = options.format || 'raw';
   return (task, ctx) =>
     new Promise((resolve, reject) => {
+      if (ctx.signal.aborted) return reject(ctx.signal.reason || new Error('aborted'));
       const args = typeof options.args === 'function' ? options.args(task) : options.args || [];
       const child = spawn(options.cmd, args, {
         cwd: options.cwd,

@@ -1,7 +1,7 @@
 // mock: deterministic output for tests and dry runs. No model calls.
 //
-// The task payload can override the options: `mock_output` sets the output, `mock_delay_ms`
-// simulates a long task, and `mock_fail` makes it throw. This matches the PoC's mock harness.
+// The task's data can override the options: `mock_output` sets the output, `mock_delay_ms`
+// simulates a long task, and `mock_fail` makes it throw. The delay ends early when the signal aborts.
 import type { Handler, Task } from '../handler.js';
 
 export interface MockOptions {
@@ -17,6 +17,7 @@ export function mock(options: MockOptions = {}): Handler {
     const delay = p.mock_delay_ms ?? options.delayMs;
     if (delay) {
       await new Promise<void>((resolve, reject) => {
+        if (ctx.signal.aborted) return reject(ctx.signal.reason || new Error('aborted'));
         const t = setTimeout(resolve, delay);
         ctx.signal.addEventListener(
           'abort',

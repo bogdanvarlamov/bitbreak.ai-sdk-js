@@ -51,10 +51,10 @@ Build `@bitbreak/sdk` 0.2.0 on branch `v0.2.0`, which starts from the released 0
 
 - [x] 7. Checkpoint: the Node API builds, and every unit, property-based and two-node test passes.
 
-- [ ] 8. Work and verdicts the node runs on its own
+- [x] 8. Work and verdicts the node runs on its own
   - [x] 8.1 Implement the worker runtime: `work()`, trust that defaults to every member, concurrency, renewal every third of the lease, stopping the handler when the task settles or the lease is lost, giving the handler its inputs and the last reason, and delivering or failing. _Requirements: 10.11, 16.1, 16.2, 16.3_
   - [x] 8.2 Implement the judge runtime: acceptance functions per task and per worker type through `judgeWith`, checks first, `acceptIfChecksPass`, and judging each delivery once, keyed by its hash, across restarts. _Requirements: 11.1, 11.2, 16.4_
-  - [ ] 8.3 Port the built-in handlers to the new handler context (inputs, last reason, abort signal) and keep their tests. _Requirements: 16.5_
+  - [x] 8.3 Port the built-in handlers to the new handler context (inputs, last reason, abort signal) and keep their tests. _Requirements: 16.5_
 
 - [ ] 9. End-to-end verification
   - [ ] 9.1 Write the three-node scenario: found with two founding members, put a charter in force, invite a third member, run a plan to completion that includes replacing a stuck task, close the colony, and compare the three nodes' states. _Requirements: 18.1_

@@ -27,6 +27,7 @@ export function http(options: HttpOptions): Handler {
         signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ctx.signal]),
       });
     } catch (err: any) {
+      if (ctx.signal.aborted) throw ctx.signal.reason || err;
       if (err?.name === 'TimeoutError')
         throw new Error(`request to ${options.url} timed out after ${timeoutMs}ms`, { cause: err });
       throw new Error(`request to ${options.url} failed: ${err?.cause?.code || err?.message}`, { cause: err });
