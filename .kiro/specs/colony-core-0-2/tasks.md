@@ -49,7 +49,7 @@ Build `@bitbreak/sdk` 0.2.0 on branch `v0.2.0`, which starts from the released 0
   - [x] 6.5 Implement `follow`: the heads cursor, the valid entries the cursor's heads don't reach, in log order, filtering, and waiting for new entries. _Requirements: 15.4_
   - [x] 6.6 Add two-node integration tests for each group of calls, including each refusal code. _Requirements: 4.8, 5.1, 6.4, 9.1, 10.1, 11.1, 13.1, 14.2, 15.4_
 
-- [ ] 7. Checkpoint: the Node API builds, and every unit, property-based and two-node test passes.
+- [x] 7. Checkpoint: the Node API builds, and every unit, property-based and two-node test passes.
 
 - [ ] 8. Work and verdicts the node runs on its own
   - [ ] 8.1 Implement the worker runtime: `work()`, trust that defaults to every member, concurrency, renewal every third of the lease, stopping the handler when the task settles or the lease is lost, giving the handler its inputs and the last reason, and delivering or failing. _Requirements: 10.11, 16.1, 16.2, 16.3_
