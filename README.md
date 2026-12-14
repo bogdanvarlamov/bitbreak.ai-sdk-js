@@ -43,3 +43,7 @@ npm run licenses    # the license check of the dependencies
 ```
 
 Node.js 24 or later. MIT licensed.
+
+## Release
+
+Versions are set by hand, with no automatic bumps. A release commit sets the version in `packages/sdk/package.json` and `SDK_VERSION` in `packages/sdk/src/version.ts`, and adds the version's entry to `packages/sdk/CHANGELOG.md`. On every push to `main`, the release workflow builds, tests and checks licenses, then stages the committed version on npm with provenance if npm doesn't have it yet (`scripts/stage-publish.mjs`). A maintainer approves it with 2FA on npmjs.com, then runs the workflow again to tag it. A change that breaks compatibility moves the SDK, the daemon and the MCP server to the next minor version together.
