@@ -56,10 +56,10 @@ Build `@bitbreak/sdk` 0.2.0 on branch `v0.2.0`, which starts from the released 0
   - [x] 8.2 Implement the judge runtime: acceptance functions per task and per worker type through `judgeWith`, checks first, `acceptIfChecksPass`, and judging each delivery once, keyed by its hash, across restarts. _Requirements: 11.1, 11.2, 16.4_
   - [x] 8.3 Port the built-in handlers to the new handler context (inputs, last reason, abort signal) and keep their tests. _Requirements: 16.5_
 
-- [ ] 9. End-to-end verification
+- [x] 9. End-to-end verification
   - [x] 9.1 Write the three-node scenario: found with two founding members, put a charter in force, invite a third member, run a plan to completion that includes replacing a stuck task, close the colony, and compare the three nodes' states. _Requirements: 18.1_
   - [x] 9.2 Write the adversarial suite: a helper that appends raw entries through OrbitDB, skipping the Writer, and one test per kind showing that an entry its signer wasn't allowed to write changes no node's state. _Requirements: 18.2_
-  - [ ] 9.3 Test late entries across nodes: a node cut off from the others writes entries, reconnects, and the other nodes' state and follow feeds include them. _Requirements: 4.5, 15.4_
+  - [x] 9.3 Test late entries across nodes: a node cut off from the others writes entries, reconnects, and the other nodes' state and follow feeds include them. _Requirements: 4.5, 15.4_
 
 - [ ] 10. Documentation and release
   - [ ] 10.1 Rewrite the SDK README around the operations, with a founding walkthrough and the handler and judge APIs, and replace the 0.1 haiku example (removed in task 1.1) with a 0.2 one. _Requirements: 1.3, 2.1, 16.1, 16.4_
