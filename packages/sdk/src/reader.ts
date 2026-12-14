@@ -535,6 +535,21 @@ function matchesNamed(st: ColonyState, e: ValidEntry, name: NamedFilter, me: Key
   }
 }
 
+/**
+ * Whether a valid entry that doesn't match a filter now may match it later, for the member `me`.
+ * Only `verdicts-i-owe` changes that way as work goes on: a delivery is owed once the deliveries
+ * before it on its task are sent back. One the member judges may come to be owed until it gets a
+ * verdict, its task settles or the colony ends. The follow feed keeps such entries in its cursor.
+ */
+export function mayMatchLater(st: ColonyState, e: ValidEntry, f: EntryFilter, me: Key): boolean {
+  if (f.named !== 'verdicts-i-owe' || st.colony === 'closed' || st.colony === 'abandoned') return false;
+  const found = e.env.kind === 'task.deliver' ? deliveryOf(st, e.hash) : undefined;
+  if (!found || found.d.verdict || isSettled(found.t) || !entryMatches(st, e, { ...f, named: undefined }, me))
+    return false;
+  const { t, d } = found;
+  return matchesAddressee(st, me, t.judge ?? t.poster, rulesUnder(st, t.under)) && (d.by !== me || me === t.poster);
+}
+
 /** Whether a valid entry matches a filter, for the member `me`. */
 export function entryMatches(st: ColonyState, e: ValidEntry, f: EntryFilter, me: Key): boolean {
   const kinds = oneOrMany(f.kind);

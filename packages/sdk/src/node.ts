@@ -695,8 +695,9 @@ export class BitbreakNode {
   /**
    * Follow the colony's valid entries from a cursor, with a filter: first those the cursor's heads
    * don't reach, in log order, then new ones as they arrive, also when they belong earlier in the
-   * log's order. Each item carries the cursor to resume from after it. `wait: false` ends the feed
-   * once the caller has every matching entry; `signal` ends it when it aborts, as does stopping the node.
+   * log's order. With `verdicts-i-owe`, a delivery the feed passed over is returned once it is owed.
+   * Each item carries the cursor to resume from after it. `wait: false` ends the feed once the
+   * caller has every matching entry; `signal` ends it when it aborts, as does stopping the node.
    */
   async *follow(opts: FollowOptions = {}): AsyncGenerator<FollowItem> {
     yield* followLog(this.need().log, this.key, opts);

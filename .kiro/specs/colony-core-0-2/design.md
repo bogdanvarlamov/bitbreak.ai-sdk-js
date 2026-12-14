@@ -215,8 +215,9 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 ### Follow
 
-- A cursor is the set of log heads the caller has seen: the heads of the entries the feed gave it, encoded as an opaque string. Every item carries the cursor to resume from after it.
+- A cursor names what the caller has been given, encoded as an opaque string: the log heads of the entries the feed gave it, and the deliveries the feed passed over that may still come to be owed (see below). Every item carries the cursor to resume from after it.
 - `follow` returns, in log order, the valid entries that aren't in the causal past of the cursor's heads, matching the filter, then waits for new ones. The cursor names what the caller saw rather than a place in the log's order, so an entry that arrives late is still returned, even when it sorts before entries the caller has seen (15.4).
+- The feed judges whether an entry matches the filter when it passes the entry, that is, when the cursor's heads come to reach it. `verdicts-i-owe` is the exception, because its matches change as work goes on: a delivery is owed only once the deliveries before it on its task are sent back. So the cursor also holds the deliveries the feed passed over that the member judges and that have no verdict on an unsettled task. The feed returns each of them once it is owed, and drops those that get a verdict or whose task settles (15.4, 15.5). An entry that `addressed-to-me` comes to match after the feed passed it is not returned: one addressed to a role that names the member before the member joins, or a record addressed to a role that a later charter gives the member.
 - `wait: false` ends the feed once the caller has every matching entry, for callers that poll; an `AbortSignal` ends a waiting feed, and so does stopping the node.
 - An entry delivered by the feed can later become invalid when a late entry changes what came before it. Callers that need certainty read the views.
 

@@ -14,7 +14,7 @@ import type { ColonyState, Hash } from '../src/index.js';
 import { K, TestColony } from './colony.js';
 import { refused } from './peers.js';
 
-const [F, A] = K;
+const [F, A, B] = K;
 
 /**
  * A log in memory for the feed: a TestColony's entries in log order, each linked by `next` to the
@@ -72,15 +72,21 @@ describe('the follow feed', () => {
       ['hashc003', ['hasha001']],
       ['hashd004', ['hashb002', 'hashc003']],
     ]);
-    assert.deepEqual(reach(next, ['hashb002']), new Set(['hashb002', 'hasha001']));
+    const seen = reach(next, ['hashb002']);
+    assert.deepEqual(seen, new Set(['hashb002', 'hasha001']));
     assert.deepEqual(
-      advance(next, ['hashb002'], 'hashc003'),
-      ['hashb002', 'hashc003'],
+      advance(next, ['hashb002'], seen, 'hashc003'),
+      { heads: ['hashb002', 'hashc003'], added: ['hashc003'] },
       'concurrent entries are both heads',
     );
-    assert.deepEqual(advance(next, ['hashb002', 'hashc003'], 'hashd004'), ['hashd004']);
-    assert.deepEqual(decodeCursor(encodeCursor(['hashb002', 'hashc003'])), ['hashb002', 'hashc003']);
-    assert.deepEqual(decodeCursor(undefined), []);
+    assert.deepEqual(advance(next, ['hashb002', 'hashc003'], seen, 'hashd004'), {
+      heads: ['hashd004'],
+      added: ['hashd004'],
+    });
+    assert.deepEqual(seen, reach(next, ['hashd004']), 'what the caller has seen grows with each entry');
+    const cursor = { heads: ['hashb002', 'hashc003'], pending: ['hasha001'] };
+    assert.deepEqual(decodeCursor(encodeCursor(cursor)), cursor);
+    assert.deepEqual(decodeCursor(undefined), { heads: [], pending: [] });
     assert.throws(() => decodeCursor('not a cursor'), refused('bad_request', 'invalid-cursor'));
   });
 
@@ -141,6 +147,58 @@ describe('the follow feed', () => {
       after.map((i) => i.entry.hash),
       [late],
     );
+  });
+
+  test('returns a delivery it passed over once the verdict on it is owed, waiting or from a cursor', async () => {
+    const c = new TestColony();
+    c.found([A, B]);
+    // Two claimants deliver on one task; the second delivery is owed only once the first is sent back.
+    const task = c.post(F, 'twice');
+    const claimA = c.claim(A, task);
+    const claimB = c.claim(B, task);
+    const first = c.deliver(A, claimA);
+    const second = c.deliver(B, claimB);
+    // Another task's delivery, whose writer had seen the second one.
+    const other = c.deliver(A, c.claim(A, c.post(F, 'other')));
+    const log = new MemoryLog(c);
+    const feed = follow(log, F, { filter: 'verdicts-i-owe' });
+    const given = [(await feed.next()).value!, (await feed.next()).value!];
+    assert.deepEqual(
+      given.map((i) => i.entry.hash),
+      [first, other],
+    );
+    const cursor = given[1].cursor;
+    assert.deepEqual(
+      decodeCursor(cursor),
+      { heads: [other], pending: [second] },
+      'the cursor keeps what it passed over',
+    );
+
+    c.judge(F, first, 'send-back');
+    log.update();
+    assert.equal((await feed.next()).value?.entry.hash, second, 'the waiting feed returns it once it is owed');
+    await feed.return(undefined);
+    const resumed = await collect(follow(log, F, { cursor, filter: 'verdicts-i-owe', wait: false }));
+    assert.deepEqual(
+      resumed.map((i) => i.entry.hash),
+      [second],
+      'so does a feed resumed from the cursor',
+    );
+    const fresh = await collect(follow(log, F, { filter: 'verdicts-i-owe', wait: false }));
+    assert.deepEqual(
+      fresh.map((i) => i.entry.hash),
+      [second, other],
+    );
+
+    c.judge(F, second, 'accept');
+    const third = c.deliver(B, c.claim(B, c.post(F, 'third')));
+    log.update();
+    const later = await collect(follow(log, F, { cursor, filter: 'verdicts-i-owe', wait: false }));
+    assert.deepEqual(
+      later.map((i) => i.entry.hash),
+      [third],
+    );
+    assert.deepEqual(decodeCursor(later[0].cursor).pending, [], 'a delivery with a verdict leaves the cursor');
   });
 
   test('waits for new entries, and ends when its signal aborts', async () => {
