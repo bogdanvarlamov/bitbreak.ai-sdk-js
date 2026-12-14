@@ -2,9 +2,9 @@
 // network. Each group of calls runs on a colony of two founding members.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { isKey, parseColonyDetails, type BitbreakNode } from '../src/index.js';
+import { isKey, parseColonyDetails, type BitbreakNode, type Hash } from '../src/index.js';
 import { tmpDir } from './colony.js';
-import { refused, startNode, stopNodes, until } from './peers.js';
+import { refused, signCharter, startNode, stopNodes, twoFounders, until } from './peers.js';
 
 const T = { timeout: 120000 };
 
@@ -80,5 +80,35 @@ describe('colony and membership calls', { concurrency: false }, () => {
     assert.deepEqual(col.foundingMembers, [a.key]);
     assert.equal(col.state, 'founding');
     await assert.rejects(b.leave(), refused('not_allowed', 'not-a-member'));
+  });
+});
+
+describe('joining an active colony', { concurrency: false }, () => {
+  let a: BitbreakNode;
+  let b: BitbreakNode;
+  let charter: Hash;
+
+  before(async () => {
+    ({ a, b } = await twoFounders('joining'));
+    charter = await signCharter(a, b, '# Charter\n\nPurpose: tests.\n');
+  });
+  after(() => stopNodes(a, b));
+
+  test('a key that left needs a new invitation, as a member, and joins by accepting the charter', T, async () => {
+    await b.leave();
+    await until(async () => (await a.colony()).formerMembers.some((m) => m.key === b.key), 30000, 'A to see B leave');
+    await assert.rejects(b.join(), refused('wrong_state', 'invitation-used'));
+
+    const { invitation } = await a.invite(b.key);
+    await until(async () => (await b.needs()).invitation?.hash === invitation, 30000, 'B to see its invitation');
+    assert.equal((await b.needs()).invitation?.as, 'member');
+    const join = await b.join({ name: 'B again' });
+    await until(async () => (await a.colony()).members.some((m) => m.key === b.key), 30000, 'A to see B join');
+    const col = await a.colony();
+    const member = col.members.find((m) => m.key === b.key)!;
+    assert.deepEqual([member.founding, member.name, member.joinedAt], [false, 'B again', join]);
+    assert.deepEqual(col.foundingMembers, [a.key], 'founding membership closed with the charter');
+    const entry = (await a.entries({ kind: 'member.join', signer: b.key })).at(-1)!;
+    assert.deepEqual(entry.refs, { invitation, charter }, 'the join names the charter in force');
   });
 });
