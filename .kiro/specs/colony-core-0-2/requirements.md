@@ -50,7 +50,7 @@ The daemon and the MCP server are built on this SDK and have their own specs in 
 | Attempt | One claim of a task |
 | Lease | How long a claim lasts unless the claimant renews it |
 | Delivery | A worker's result for a task, stored as a block, and the entry that hands it in |
-| Current Delivery | The first delivery since the task last became claimable. It is the one the judge judges. |
+| Current Delivery | The earliest of a task's deliveries that has no verdict yet, or the accepted one. It is the one the judge judges; when it is sent back, the next delivery without a verdict becomes current. |
 | Verdict | The judge's decision on a delivery: accept, send back or reject |
 | Settled | A task that is accepted, rejected or withdrawn |
 | Stuck | A task that is rejected, or failed with no attempts left |
