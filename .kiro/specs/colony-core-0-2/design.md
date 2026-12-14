@@ -96,6 +96,7 @@ flowchart LR
 | `delivery`, `blocks` | Reused | Result records, inline text or separate blocks, encrypted with the colony cipher when the colony has a password |
 | `datadir`, `errors` | New | The data dir and the colony it holds; `BitbreakError` |
 | `cipher` | New | The colony cipher, which a password encrypts entries and blocks with (see Storage and Network) |
+| `log` | New | Replay wired to the log: signers' keys, debounced replays, and the checks on open that need the entries |
 | `handlers/*`, `handler` | Reused | OpenAI-compatible chat, command, HTTP and mock handlers |
 | `checks` | Reused from `receipt` | The task checks: `min_chars`, `max_chars`, `contains`, `regex`, `json` |
 | `entries` | New | The envelope, the kinds and their schemas |
