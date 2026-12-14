@@ -125,6 +125,13 @@ describe('plan helpers', { concurrency: false }, () => {
       refused('bad_request', 'schema:instructions'),
     );
     assert.equal(stateOf(a).labels.has(labelKey(a.key, 'fine')), false, 'a refused plan posts nothing');
+    await assert.rejects(
+      a.postPlan({ name: 'partial', tasks: [t('fine'), { ...t('judged', ['fine']), judge: 'role:nobody' }] }),
+      refused('invalid_reference', 'unknown-role'),
+    );
+    assert.equal(stateOf(a).labels.has(labelKey(a.key, 'fine')), false, "nor does the guard's refusal of a later task");
+    const fixed = await a.postPlan({ name: 'partial', tasks: [t('fine'), t('judged', ['fine'])] });
+    assert.deepEqual(task(a, fixed.tasks.judged)?.inputs, [fixed.tasks.fine], 'the corrected plan posts');
 
     const posted = await a.postPlan({ name: 'essay', tasks: [t('draft', ['outline']), t('outline')] });
     const order = stateOf(a).entries.map((e) => e.hash);

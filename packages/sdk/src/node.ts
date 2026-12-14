@@ -56,7 +56,6 @@ import {
 } from './reader.js';
 import {
   isActiveMember,
-  labelKey,
   planKey,
   type ClaimInfo,
   type ColonyState,
@@ -512,29 +511,19 @@ export class BitbreakNode {
   // ---- plans ----------------------------------------------------------------------------------------
 
   /**
-   * Post tasks under a plan name. Tasks may name each other as inputs by label; the node posts them
-   * in dependency order, after checking all of them, so a mistake in one posts none. Returns each
+   * Post tasks under a plan name. Tasks may name each other as inputs by label. The node checks
+   * every task as the Writer does, each against the state the tasks before it make, before it posts
+   * any, so a mistake in one posts none; then it posts them in dependency order. Returns each
    * label's task id.
    */
   async postPlan({ name, tasks }: { name: string; tasks: TaskSpec[] }): Promise<PostedPlan> {
-    const h = this.need();
+    const writer = this.writer();
     const order = planOrder(tasks);
-    const st = await h.log.refresh();
-    if (st.plans.get(planKey(this.key, name))?.closed)
-      throw new BitbreakError('wrong_state', `the plan "${name}" is closed`, { rule: 'plan-closed' });
-    const pending = new Map(order.map((t, i) => [t.label, `planTaskToPost${i}`]));
-    for (const spec of order) {
-      schemaCheck(this.postDraft(st, { ...spec, plan: name }, pending));
-      if (st.labels.has(labelKey(this.key, spec.label)))
-        throw new BitbreakError('wrong_state', `this member already has a task labeled "${spec.label}"`, {
-          rule: 'label-taken',
-        });
-    }
-    const posted = new Map<string, Hash>();
-    for (const spec of order) {
-      posted.set(spec.label, await h.writer.write((s) => this.postDraft(s, { ...spec, plan: name }, posted)));
-    }
-    return { plan: name, tasks: Object.fromEntries(posted) };
+    // planOrder puts each task after the call's tasks it names as inputs by label, so an input finds
+    // its task among this member's: posted already, or in the check, already applied.
+    const drafts = order.map((spec) => (st: ColonyState) => this.postDraft(st, { ...spec, plan: name }));
+    const hashes = await writer.writeAll(drafts);
+    return { plan: name, tasks: Object.fromEntries(order.map((t, i) => [t.label, hashes[i]])) };
   }
 
   /** Add a task to one of this member's open plans. Its inputs may name the plan's tasks by label. */
@@ -768,13 +757,13 @@ export class BitbreakNode {
     });
   }
 
-  private postDraft(st: ColonyState, task: TaskSpec, batch?: Map<string, Hash>): Draft {
+  private postDraft(st: ColonyState, task: TaskSpec): Draft {
     if (typeof task !== 'object' || task === null)
       throw new BitbreakError('bad_request', 'a task is an object', { rule: 'schema:body' });
     if (task.inputs !== undefined && !Array.isArray(task.inputs))
       throw new BitbreakError('bad_request', 'inputs is a list of tasks', { rule: 'schema:ref:inputs' });
     const refs: Record<string, Hash | Hash[]> = {};
-    const inputs = (task.inputs ?? []).map((ref) => this.inputOf(st, ref, batch));
+    const inputs = (task.inputs ?? []).map((ref) => this.inputOf(st, ref));
     if (inputs.length) refs.inputs = inputs;
     if (task.replaces !== undefined) refs.replaces = taskOf(st, task.replaces).id;
     return {
@@ -794,9 +783,9 @@ export class BitbreakNode {
     };
   }
 
-  /** An input: a label of the same call's tasks, a task id, `<poster>/<label>`, or one of this member's labels. */
-  private inputOf(st: ColonyState, ref: string, batch?: Map<string, Hash>): Hash {
-    const t = batch?.get(ref) ?? (findTask(st, ref) ?? findTask(st, { poster: this.key, label: ref }))?.id;
+  /** An input: a task id, `<poster>/<label>`, or the label of one of this member's tasks. */
+  private inputOf(st: ColonyState, ref: string): Hash {
+    const t = (findTask(st, ref) ?? findTask(st, { poster: this.key, label: ref }))?.id;
     if (!t)
       throw new BitbreakError('invalid_reference', `the input "${ref}" is not a task in this colony`, {
         rule: 'invalid-reference',

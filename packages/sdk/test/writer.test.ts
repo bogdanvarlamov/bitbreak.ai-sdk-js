@@ -8,6 +8,7 @@ import {
   ONTOLOGY_SHA256,
   PROTOCOL,
   generateNetworkKey,
+  labelKey,
   sha256Hex,
   type BitbreakErrorCode,
   type ColonyState,
@@ -161,6 +162,27 @@ describe('the Writer', () => {
     const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
     assert.ok(refused('wrong_state', 'label-taken')(lost.reason));
     assert.equal(c.entries.length, before + 1, 'the second call was refused before it appended');
+  });
+
+  test('writes a batch only when every entry passes, each checked against the state the ones before it make', async () => {
+    const { c, f } = colony(20);
+    const before = c.entries.length;
+    await assert.rejects(
+      f.writeAll([post('one'), post('two', { judge: 'role:nobody' })]),
+      refused('invalid_reference', 'unknown-role'),
+    );
+    await assert.rejects(f.writeAll([post('same'), post('same')]), refused('wrong_state', 'label-taken'));
+    assert.equal(c.entries.length, before, 'a refused batch appends nothing');
+
+    const second = (st: ColonyState) => ({ ...post('two'), refs: { inputs: [st.labels.get(labelKey(F, 'one'))!] } });
+    const [[one, two], three] = await Promise.all([f.writeAll([post('one'), second]), f.write(post('three'))]);
+    const st = c.state();
+    assert.deepEqual(st.tasks.get(two)?.inputs, [one], 'a later entry names an earlier one');
+    assert.deepEqual(
+      c.entries.slice(before).map((e) => e.hash),
+      [one, two, three],
+      "the node's other writes wait for the batch",
+    );
   });
 
   test('reports an entry that an entry arriving meanwhile made invalid', async () => {

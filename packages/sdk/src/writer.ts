@@ -6,7 +6,7 @@ import { checksPass, failedChecks, type Check } from './checks.js';
 import { SchemaError, buildEnvelope, type Envelope, type Hash, type Key } from './entries.js';
 import { BitbreakError } from './errors.js';
 import { isLive, lapsesAt } from './leases.js';
-import { check, type ColonyState } from './replay.js';
+import { check, finish, step, type ColonyState } from './replay.js';
 import { parseRules } from './rules.js';
 
 /** What the Writer needs from a log: the state replayed from all of it, and appending. */
@@ -48,6 +48,20 @@ export class Writer {
   }
 
   /**
+   * Write several entries in order, or none of them. Every entry is checked as write() checks one,
+   * against the state with the batch's earlier entries applied, before any is appended; then they
+   * are appended one after another, with no other write of this node between them. A draft that is
+   * a function of the state finds the batch's earlier entries in it. Resolves with their hashes. As
+   * with write(), an entry from another node that arrives meanwhile can still make a later entry
+   * refused after the earlier ones were appended.
+   */
+  writeAll(drafts: Array<Draft | ((st: ColonyState) => Draft)>): Promise<Hash[]> {
+    const run = this.tail.then(() => this.writeAllNow(drafts));
+    this.tail = run.catch(() => {});
+    return run;
+  }
+
+  /**
    * Check an entry as write() would, against the state replayed now, without appending it. Throws
    * the error write() would throw. Callers use it before work that must not happen for a refused
    * entry, such as storing a result; write() checks again.
@@ -73,6 +87,19 @@ export class Writer {
       );
     }
     return hash;
+  }
+
+  private async writeAllNow(drafts: Array<Draft | ((st: ColonyState) => Draft)>): Promise<Hash[]> {
+    // Replay each checked entry into a copy of the state, under a stand-in hash, so the next one is
+    // checked against the state it will be appended to.
+    const st = structuredClone(await this.log.refresh());
+    drafts.forEach((draft, i) => {
+      step(st, { hash: `batchEntry${i}NotAppended`, signer: this.key, payload: this.prepare(draft, st) });
+      finish(st);
+    });
+    const hashes: Hash[] = [];
+    for (const draft of drafts) hashes.push(await this.writeNow(draft));
+    return hashes;
   }
 
   /** Build the entry and run every check on it: the schema, the charter's rules, the guard and the node's own. */

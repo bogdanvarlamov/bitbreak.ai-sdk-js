@@ -171,7 +171,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Deliver | `node.deliver(claim, output)` | Delivery id. Stores the result first. |
 | Judge | `node.judge(delivery, { verdict, note? })` | `verdict` is `accept`, `send-back` or `reject` |
 | Withdraw | `node.withdraw(task)` | |
-| Plans | `node.postPlan({ name, tasks })`, `node.addToPlan(name, task)`, `node.closePlan(name)` | Plan tasks are ordinary posts with a plan name. Tasks in one call may name each other as inputs by label; the node posts them in dependency order. |
+| Plans | `node.postPlan({ name, tasks })`, `node.addToPlan(name, task)`, `node.closePlan(name)` | Plan tasks are ordinary posts with a plan name. Tasks in one call may name each other as inputs by label; the node posts them in dependency order. `postPlan` checks every task of the call before it posts any, so a refusal posts none. |
 | Record | `node.record(kind, content, { to?, refs? })` | |
 | Blocks | `node.putBlock(bytes)`, `node.getBlock(cid, { timeoutMs? })` | CID, bytes |
 | Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types?)`, `node.plans()`, `node.result(task, { delivery? })`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models), as plain JSON values. `task` returns null for an unknown task. `result` returns the accepted result, or with `delivery` that delivery's result, so a judge can read it before its verdict. |
@@ -189,6 +189,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 - Adds node-side checks that aren't replay rules: a live lease held by another member (10.4), failing task checks on an acceptance (11.2), and an unreadable rules block (7.4).
 - Appends through OrbitDB, waits for Replay to apply the entry, and returns its hash. If an entry that arrived after the check and sorts before the new one has made it invalid, it throws that rule's error instead, with the new entry's hash in `details.entry`.
 - Serializes its own appends, so two calls on one node can't pass the same guard concurrently.
+- Writes a batch, for `postPlan`, only when every entry in it passes: it checks each entry against a copy of the state into which Replay's `step` has applied the batch's earlier entries, under stand-in hashes, and then appends them one after another, with none of the node's other writes between them.
 
 ### Replay
 
