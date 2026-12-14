@@ -174,7 +174,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Plans | `node.postPlan({ name, tasks })`, `node.addToPlan(name, task)`, `node.closePlan(name)` | Plan tasks are ordinary posts with a plan name. Tasks in one call may name each other as inputs by label; the node posts them in dependency order. |
 | Record | `node.record(kind, content, { to?, refs? })` | |
 | Blocks | `node.putBlock(bytes)`, `node.getBlock(cid, { timeoutMs? })` | CID, bytes |
-| Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types)`, `node.plans()`, `node.result(task)`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models) |
+| Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types?)`, `node.plans()`, `node.result(task, { delivery? })`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models), as plain JSON values. `task` returns null for an unknown task. `result` returns the accepted result, or with `delivery` that delivery's result, so a judge can read it before its verdict. |
 | Follow | `node.follow({ cursor?, filter? })` | An async iterator of `{ entry, cursor }` |
 | Work | `node.work({ types, handler, concurrency? })` | A handle to stop serving |
 | Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging |
@@ -209,7 +209,8 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 - Views are computed from Replay's state. The only clock-based judgment is lease lapse: a claim has lapsed when its claimant's last claim or renewal time plus the lease length, plus a grace of 30 seconds, is before the node's clock. Claimable lists and Needs You use it; Replay doesn't.
 - `needs(key)`: tasks addressed to the key or to a role it holds that it may claim; current deliveries whose judge is the key, a role it holds, or the key as poster; versions where the key is a required signer without a decision; for an invited key, its invitation.
-- Filters match an entry's kind, signer, addressee, worker type and references. Named filters: `laws` (genesis, documents, membership), `work` (tasks and records), `addressed-to-me`, `verdicts-i-owe`.
+- Where a view says what a member may do (claimable tasks, Needs You), it asks Replay's guard for that entry, so views and Replay never disagree.
+- Filters match an entry's kind, signer, addressee, worker type (of the task the entry belongs to) and references. Named filters: `laws` (genesis, documents, membership), `work` (tasks and records), `addressed-to-me` (entries addressed to the member or a role it holds, and its invitations), `verdicts-i-owe` (current deliveries it may judge now).
 
 ### Follow
 
@@ -327,6 +328,8 @@ What an inviter passes to an invitee: `protocol`, `address`, `name`, `founder`, 
 | No reachable node has the colony's log when a node opens it | `block_not_found`, rule `colony-unreachable` |
 | The data dir holds another colony | `colony_mismatch`, naming it (1.4) |
 | A call needs a colony and the node holds none yet | `no_colony` |
+| A read names a task or a delivery the colony doesn't have | `not_found`; writes that name one refuse with `invalid_reference` |
+| A result is read before its task is accepted | `wrong_state`, rule `not-accepted` |
 | No reachable node has a block | `block_not_found` after `timeoutMs`, default 15 s (14.2) |
 | A fetched block doesn't match its CID | Discarded, and the fetch goes on with other nodes (14.3) |
 | An entry fails on replay | Recorded in `node.invalid()` with its rule; never thrown (4.2, 4.9) |

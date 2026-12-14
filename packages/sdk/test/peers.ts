@@ -85,18 +85,22 @@ export async function twoFounders(
   await b.open(details);
   await b.join();
   await until(async () => (await a.colony()).foundingMembers.includes(b.key), 30000, `${prefix}: A to see B join`);
-  if (charter !== undefined) {
-    const v = await a.propose({ kind: 'charter', text: charter });
-    await a.sign(v);
-    await until(async () => (await b.colony()).documents[0]?.versions.some((x) => x.id === v), 30000, 'the charter');
-    await b.sign(v);
-    await until(
-      async () => (await a.colony()).state === 'active' && (await b.colony()).state === 'active',
-      30000,
-      `${prefix}: the charter to come into force`,
-    );
-  }
+  if (charter !== undefined) await signCharter(a, b, charter);
   return { a, b, dirs };
+}
+
+/** A proposes a charter, both sign it, and both nodes see it in force. Returns the version. */
+export async function signCharter(a: BitbreakNode, b: BitbreakNode, text: string): Promise<Hash> {
+  const v = await a.propose({ kind: 'charter', text });
+  await a.sign(v);
+  await until(async () => replayed(b, v), 30000, 'B to replay the charter');
+  await b.sign(v);
+  await until(
+    async () => (await a.colony()).charter?.id === v && (await b.colony()).charter?.id === v,
+    30000,
+    'the charter to come into force',
+  );
+  return v;
 }
 
 /** The state a node replayed last. Tests read it to see what a node holds without going through its views. */

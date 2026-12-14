@@ -26,17 +26,32 @@ import type { HandlerResult } from './handler.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
-import { ONTOLOGY_SHA256 } from './ontology.js';
+import { ONTOLOGY_SHA256, ontologyText } from './ontology.js';
 import { resolveOptions, type Logger, type NodeOptions, type ResolvedOptions } from './options.js';
 import {
   claimOf,
+  claimableTasks,
   colonyView,
   deliveryOf,
+  entriesView,
   findTask,
+  invalidView,
   joinRefs,
+  listTasks,
+  needsView,
+  planViews,
+  taskView,
+  toFilter,
   usableInvitation,
   type ColonyView,
+  type EntryFilter,
+  type EntryView,
+  type NamedFilter,
+  type NeedsView,
+  type PlanView,
+  type TaskQuery,
   type TaskRef,
+  type TaskView,
 } from './reader.js';
 import {
   isActiveMember,
@@ -44,12 +59,14 @@ import {
   planKey,
   type ClaimInfo,
   type ColonyState,
+  type ColonyStateName,
   type DeliveryInfo,
+  type InvalidEntry,
   type TaskInfo,
   type VersionInfo,
 } from './replay.js';
-import { fetchArtifact, type Artifact, type ResultRecord } from './results.js';
-import { PROTOCOL } from './version.js';
+import { fetchArtifact, type Artifact, type Result, type ResultRecord } from './results.js';
+import { PROTOCOL, SDK_VERSION } from './version.js';
 import { Writer, type Draft } from './writer.js';
 
 /** How long open() waits for the colony's nodes, unless told otherwise. */
@@ -112,6 +129,48 @@ export interface RecordOptions {
   to?: string;
   /** Earlier entries the record names, one or many under each name. */
   refs?: Record<string, Hash | Hash[]>;
+}
+
+export interface ResultOptions {
+  /** A delivery of the task, accepted or not. Defaults to the accepted one. */
+  delivery?: Hash;
+  /** How long to wait for the result's blocks. Defaults to 15000. */
+  timeoutMs?: number;
+}
+
+export interface NodeStatus {
+  /** This node's member key. */
+  key: Key;
+  /** The SDK version. */
+  sdk: string;
+  /** The protocol version the SDK implements. */
+  protocol: string;
+  colony: {
+    address: string;
+    name: string;
+    state: ColonyStateName | null;
+    private: boolean;
+    encrypted: boolean;
+  } | null;
+  /** How many of the colony's nodes this node syncs the log with. */
+  peers: number;
+  /** When this node last received entries from another node, by its clock. */
+  lastUpdate: number | null;
+  /** Entries the log holds, valid or not. */
+  entries: number;
+  /** How many of them are invalid. */
+  invalid: number;
+  /** This node's listen addresses. */
+  addresses: string[];
+}
+
+export interface OntologyView {
+  /** The ontology text this SDK bundles. */
+  text: string;
+  /** Its SHA-256. */
+  sha256: string;
+  /** The SHA-256 the colony's genesis names; null before the node holds a colony. Another value means the colony follows another ontology version. */
+  colony: string | null;
 }
 
 /** What postPlan posted: each label's task id. */
@@ -528,11 +587,124 @@ export class BitbreakNode {
   }
 
   // ---- reading ------------------------------------------------------------------------------------
+  // Views are computed from the state replayed from every entry the node holds, and show only valid
+  // entries, except invalid(). The node's clock enters only where leases are judged.
 
   /** The colony: its state, the charter and the other documents, members and roles. */
   async colony(): Promise<ColonyView> {
     const h = this.need();
     return colonyView(await h.log.refresh(), h.file);
+  }
+
+  /** A task with its contract, claims, deliveries and verdicts, by its id or `<poster key>/<label>`; null when there is none. */
+  async task(ref: TaskRef): Promise<TaskView | null> {
+    const t = findTask(await this.state(), ref);
+    return t ? taskView(t, Date.now()) : null;
+  }
+
+  /** The tasks a query selects, in the order they were posted. */
+  async tasks(query: TaskQuery = {}): Promise<TaskView[]> {
+    return listTasks(await this.state(), query, Date.now());
+  }
+
+  /**
+   * The tasks this member can claim now, of the given worker types or of any type. A task whose
+   * claims' leases have all lapsed by this node's clock, with a grace of 30 s, is claimable again.
+   */
+  async claimable(types?: string[]): Promise<TaskView[]> {
+    return claimableTasks(await this.state(), this.key, types, Date.now());
+  }
+
+  /** Each plan with its progress, completion and stuck tasks. */
+  async plans(): Promise<PlanView[]> {
+    return planViews(await this.state());
+  }
+
+  /**
+   * A task's accepted result: its output, fetched from this node or another, and its result
+   * record. With `delivery`, that delivery's result instead, accepted or not, as a judge reads it.
+   */
+  async result(task: TaskRef, { delivery, timeoutMs = BLOCK_TIMEOUT_MS }: ResultOptions = {}): Promise<Result> {
+    const h = this.need();
+    const t = findTask(await h.log.refresh(), task);
+    if (!t)
+      throw new BitbreakError('not_found', `${JSON.stringify(task)} is not a task in this colony`, {
+        rule: 'unknown-task',
+      });
+    let d: DeliveryInfo | undefined;
+    if (delivery !== undefined) {
+      d = t.deliveries.find((x) => x.id === delivery);
+      if (!d)
+        throw new BitbreakError('not_found', `${delivery} is not a delivery of the task`, { rule: 'unknown-delivery' });
+    } else {
+      d = t.deliveries.find((x) => x.verdict?.verdict === 'accept');
+      if (!d) throw new BitbreakError('wrong_state', `the task is ${t.state}, not accepted`, { rule: 'not-accepted' });
+    }
+    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    if (!artifact.ok)
+      throw new BitbreakError('block_not_found', `the result of ${t.label} can't be read: ${artifact.error}`, {
+        rule: 'block-not-found',
+      });
+    return {
+      task: t.id,
+      label: t.label,
+      delivery: d.id,
+      result: d.result,
+      contentType: artifact.contentType,
+      bytes: artifact.bytes,
+      text: artifact.text,
+      record,
+    };
+  }
+
+  /**
+   * What needs a member, this node's by default: tasks addressed to it or its roles that it can
+   * claim, deliveries waiting for its verdict, versions waiting for its signature, and its invitation.
+   */
+  async needs(key: Key = this.key): Promise<NeedsView> {
+    return needsView(await this.state(), key, Date.now());
+  }
+
+  /** The valid entries that match a filter or a named filter, in log order. */
+  async entries(filter?: EntryFilter | NamedFilter): Promise<EntryView[]> {
+    const f = toFilter(filter);
+    return entriesView(await this.state(), f, this.key);
+  }
+
+  /** The entries Replay found invalid, each with the rule it broke. */
+  async invalid(): Promise<InvalidEntry[]> {
+    return invalidView(await this.state());
+  }
+
+  /** The node's versions, its colony, how many of the colony's nodes it syncs with, and when it last received entries. */
+  async status(): Promise<NodeStatus> {
+    if (this.stopped) throw new Error('the node has stopped');
+    const base = { key: this.key, sdk: SDK_VERSION, protocol: PROTOCOL };
+    const h = this.held;
+    if (!h) return { ...base, colony: null, peers: 0, lastUpdate: null, entries: 0, invalid: 0, addresses: [] };
+    const st = await h.log.refresh();
+    const { peers, lastUpdate } = h.log.status();
+    return {
+      ...base,
+      colony: {
+        address: h.file.address,
+        name: h.file.name,
+        state: st.colony,
+        private: h.file.private,
+        encrypted: h.file.encrypted,
+      },
+      peers,
+      lastUpdate,
+      entries: h.log.size,
+      invalid: st.invalid.length,
+      addresses: addressesOf(h.peer),
+    };
+  }
+
+  /** The ontology this SDK implements, and the version the colony's genesis names. */
+  ontology(): OntologyView {
+    return { text: ontologyText(), sha256: ONTOLOGY_SHA256, colony: this.held?.log.state.genesis?.ontology ?? null };
   }
 
   /** Stop the node: its log, its network and its storage. */
@@ -674,6 +846,11 @@ export class BitbreakNode {
 
   private writer(): Writer {
     return this.need().writer;
+  }
+
+  /** The state replayed from every entry the log holds now. */
+  private state(): Promise<ColonyState> {
+    return this.need().log.refresh();
   }
 
   /** The held colony's details, with this node's addresses first. */

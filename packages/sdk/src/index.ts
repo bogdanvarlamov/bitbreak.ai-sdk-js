@@ -8,13 +8,29 @@ export { createNode, BitbreakNode } from './node.js';
 export type {
   FoundOptions,
   JudgeOptions,
+  NodeStatus,
+  OntologyView,
   OpenOptions,
   PostedPlan,
   ProposeOptions,
   RecordOptions,
+  ResultOptions,
   TaskSpec,
 } from './node.js';
-export type { TaskRef } from './reader.js';
+export { NAMED_FILTERS } from './reader.js';
+export type {
+  ClaimView,
+  DeliveryView,
+  EntryFilter,
+  EntryView,
+  NamedFilter,
+  NeedsView,
+  PlanView,
+  TaskQuery,
+  TaskRef,
+  TaskView,
+  VerdictView,
+} from './reader.js';
 export { formatColonyDetails, parseColonyDetails } from './details.js';
 export type { ColonyDetails } from './details.js';
 export type { ColonyView, DocumentView, VersionView } from './reader.js';

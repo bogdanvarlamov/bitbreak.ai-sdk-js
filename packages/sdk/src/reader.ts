@@ -2,19 +2,29 @@
 // values that share nothing with the state, so callers can keep or change them. Where a view says
 // what a member may do, it asks Replay's own guard, so it never disagrees with what the Writer and
 // every node's Replay accept.
-import { buildEnvelope, type Hash, type Key } from './entries.js';
+import type { Check, ChecksSpec } from './checks.js';
+import { BitbreakError } from './errors.js';
+import { buildEnvelope, type Envelope, type Hash, type Key, type Verdict } from './entries.js';
+import { DEFAULT_LEASE_MS, isLive, leaseEnd } from './leases.js';
 import {
   check,
   isActiveMember,
+  isSettled,
+  isStuck,
   labelKey,
+  matchesAddressee,
   requiredSigners,
+  rulesUnder,
   type ClaimInfo,
   type ColonyState,
   type ColonyStateName,
   type DeliveryInfo,
+  type InvalidEntry,
   type InvitationInfo,
   type MemberInfo,
   type TaskInfo,
+  type TaskStateName,
+  type ValidEntry,
   type VersionInfo,
   type VersionStateName,
 } from './replay.js';
@@ -156,6 +166,401 @@ export function colonyView(st: ColonyState, meta: ColonyMeta): ColonyView {
     invitations: [...st.invitations.values()].map((i) => ({ ...i })),
     closure: st.closure ? { ...st.closure } : null,
   };
+}
+
+// ---- tasks ------------------------------------------------------------------------------------------
+
+export interface ClaimView {
+  id: Hash;
+  task: Hash;
+  by: Key;
+  leaseMs: number;
+  ts: number;
+  /** The claim, or its last renewal: the claimant's clock and lease length. */
+  lastRenewal: { hash: Hash; ts: number; leaseMs: number };
+  ended: 'released' | 'failed' | 'delivered' | null;
+  /** When the lease ends by the claimant's clock. */
+  leaseEnd: number;
+  /** Whether this node treats the claim as holding the task: open, and not past its end plus a grace of 30 s. */
+  live: boolean;
+}
+
+export interface VerdictView {
+  id: Hash;
+  by: Key;
+  verdict: Verdict;
+  checks: Check[];
+  note: string | null;
+  ts: number;
+}
+
+export interface DeliveryView {
+  id: Hash;
+  task: Hash;
+  claim: Hash;
+  by: Key;
+  /** The CID of the result record. */
+  result: string;
+  contentType: string;
+  bytes: number;
+  ts: number;
+  verdict: VerdictView | null;
+}
+
+export interface TaskView {
+  /** The task's id: the hash of its post. */
+  id: Hash;
+  poster: Key;
+  label: string;
+  /** Null for a task addressed to a member or role without a worker type. */
+  workerType: string | null;
+  /** A member key or `role:<name>`. */
+  to: string | null;
+  instructions: string;
+  data: unknown;
+  /** The tasks it takes as inputs, as posted. */
+  inputs: Hash[];
+  checks: ChecksSpec;
+  attempts: number;
+  /** A member key or `role:<name>`; null when its poster judges it. */
+  judge: string | null;
+  plan: string | null;
+  replaces: Hash | null;
+  /** The charter version it runs under, or null when it was posted during founding. */
+  under: Hash | null;
+  state: TaskStateName;
+  attemptsUsed: number;
+  claims: ClaimView[];
+  deliveries: DeliveryView[];
+  /** The delivery the judge judges: the earliest without a verdict, or the accepted one. */
+  current: Hash | null;
+  /** Why the last attempt failed or the last delivery was sent back. */
+  lastReason: string | null;
+  replacedBy: Hash | null;
+  withdrawnAt: Hash | null;
+  ts: number;
+  /** Accepted, rejected or withdrawn. */
+  settled: boolean;
+  /** Rejected, or failed with no attempts left. */
+  stuck: boolean;
+}
+
+export interface TaskQuery {
+  state?: TaskStateName | TaskStateName[];
+  poster?: Key;
+  workerType?: string;
+  /** The task's addressee: a member key or `role:<name>`. */
+  to?: string;
+  plan?: string;
+}
+
+const claimView = (c: ClaimInfo, now: number): ClaimView => ({
+  id: c.id,
+  task: c.task,
+  by: c.by,
+  leaseMs: c.leaseMs,
+  ts: c.ts,
+  lastRenewal: { ...c.lastRenewal },
+  ended: c.ended,
+  leaseEnd: leaseEnd(c),
+  live: isLive(c, now),
+});
+
+export const deliveryView = (d: DeliveryInfo): DeliveryView => ({
+  id: d.id,
+  task: d.task,
+  claim: d.claim,
+  by: d.by,
+  result: d.result,
+  contentType: d.contentType,
+  bytes: d.bytes,
+  ts: d.ts,
+  verdict: d.verdict ? { ...d.verdict, checks: clone(d.verdict.checks) } : null,
+});
+
+/** A task, with its claims' leases judged by this node's clock at `now`. */
+export function taskView(t: TaskInfo, now: number): TaskView {
+  return {
+    id: t.id,
+    poster: t.poster,
+    label: t.label,
+    workerType: t.workerType,
+    to: t.to,
+    instructions: t.instructions,
+    data: clone(t.data),
+    inputs: [...t.inputs],
+    checks: clone(t.checks),
+    attempts: t.attempts,
+    judge: t.judge,
+    plan: t.plan,
+    replaces: t.replaces,
+    under: t.under,
+    state: t.state,
+    attemptsUsed: t.attemptsUsed,
+    claims: t.claims.map((c) => claimView(c, now)),
+    deliveries: t.deliveries.map(deliveryView),
+    current: t.current,
+    lastReason: t.lastReason,
+    replacedBy: t.replacedBy,
+    withdrawnAt: t.withdrawnAt,
+    ts: t.ts,
+    settled: isSettled(t),
+    stuck: isStuck(t),
+  };
+}
+
+const oneOrMany = <T>(v: T | T[] | undefined): T[] | null => (v === undefined ? null : Array.isArray(v) ? v : [v]);
+
+/** The tasks a query selects, in the order they were posted. */
+export function listTasks(st: ColonyState, q: TaskQuery = {}, now: number): TaskView[] {
+  const states = oneOrMany(q.state);
+  return [...st.tasks.values()]
+    .filter(
+      (t) =>
+        (!states || states.includes(t.state)) &&
+        (q.poster === undefined || t.poster === q.poster) &&
+        (q.workerType === undefined || t.workerType === q.workerType) &&
+        (q.to === undefined || t.to === q.to) &&
+        (q.plan === undefined || t.plan === q.plan),
+    )
+    .map((t) => taskView(t, now));
+}
+
+/**
+ * Whether `key` can claim a task now: Replay's guard for a claim allows it, and, by this node's
+ * clock, no other member's lease on it is live (10.4).
+ */
+export function canClaim(st: ColonyState, key: Key, t: TaskInfo, now: number): boolean {
+  const env = buildEnvelope('task.claim', { task: t.id }, { lease_ms: DEFAULT_LEASE_MS });
+  return check(st, key, env) === null && !t.claims.some((c) => c.by !== key && isLive(c, now));
+}
+
+/** The tasks of these worker types, or of any type, that `key` can claim now. */
+export function claimableTasks(st: ColonyState, key: Key, types: string[] | undefined, now: number): TaskView[] {
+  return [...st.tasks.values()]
+    .filter((t) => (!types || (t.workerType !== null && types.includes(t.workerType))) && canClaim(st, key, t, now))
+    .map((t) => taskView(t, now));
+}
+
+// ---- plans --------------------------------------------------------------------------------------------
+
+export interface PlanView {
+  poster: Key;
+  name: string;
+  /** Its tasks, in the order they were posted. */
+  tasks: Hash[];
+  /** The plan-closed record. */
+  closed: Hash | null;
+  complete: boolean;
+  /** How many of its tasks are in each state. */
+  progress: Record<TaskStateName, number>;
+  /** Stuck tasks with no replacement. */
+  stuck: Hash[];
+  /** Tasks waiting on an input whose replacement chain ends in a stuck task. */
+  blocked: Hash[];
+}
+
+export function planViews(st: ColonyState): PlanView[] {
+  return [...st.plans.values()].map((p) => {
+    const progress: Record<TaskStateName, number> = {
+      queued: 0,
+      claimed: 0,
+      delivered: 0,
+      failed: 0,
+      accepted: 0,
+      rejected: 0,
+      withdrawn: 0,
+    };
+    for (const id of p.tasks) progress[st.tasks.get(id)!.state]++;
+    return {
+      poster: p.poster,
+      name: p.name,
+      tasks: [...p.tasks],
+      closed: p.closed,
+      complete: p.complete,
+      progress,
+      stuck: [...p.stuck],
+      blocked: [...p.blocked],
+    };
+  });
+}
+
+// ---- what needs a member ------------------------------------------------------------------------------
+
+export interface NeedsView {
+  key: Key;
+  /** Tasks addressed to the key or a role it holds, that it can claim now. */
+  tasks: TaskView[];
+  /** Current deliveries waiting for the key's verdict. */
+  verdicts: Array<{ task: TaskView; delivery: DeliveryView }>;
+  /** Versions waiting for the key's signature. */
+  signatures: VersionView[];
+  /** For a key that isn't a member: the invitation it can join with. */
+  invitation: InvitationInfo | null;
+}
+
+/** Whether `key` may judge a delivery now: Replay's guard for a verdict allows it. */
+function mayJudge(st: ColonyState, key: Key, delivery: Hash): boolean {
+  return check(st, key, buildEnvelope('task.judge', { delivery }, { verdict: 'send-back', checks: [] })) === null;
+}
+
+/** What needs `key`: work addressed to it, verdicts it owes, versions it must sign, and its invitation. */
+export function needsView(st: ColonyState, key: Key, now: number): NeedsView {
+  const tasks = [...st.tasks.values()];
+  const invitation = isActiveMember(st, key) ? null : usableInvitation(st, key);
+  return {
+    key,
+    tasks: tasks.filter((t) => t.to !== null && canClaim(st, key, t, now)).map((t) => taskView(t, now)),
+    verdicts: tasks.flatMap((t) => {
+      const d = t.current ? t.deliveries.find((x) => x.id === t.current) : undefined;
+      return d && mayJudge(st, key, d.id) ? [{ task: taskView(t, now), delivery: deliveryView(d) }] : [];
+    }),
+    signatures: [...st.versions.values()]
+      .filter((v) => {
+        if (v.state !== 'proposed') return false;
+        const env = buildEnvelope('doc.sign', { version: v.id }, { sha256: v.sha256 });
+        return check(st, key, env) === null;
+      })
+      .map((v) => versionView(st, v)),
+    invitation: invitation ? { ...invitation } : null,
+  };
+}
+
+// ---- entries and filters ------------------------------------------------------------------------------
+
+/** The named filters: laws (the genesis, documents and membership), work (tasks and records), and two for a member. */
+export const NAMED_FILTERS = ['laws', 'work', 'addressed-to-me', 'verdicts-i-owe'] as const;
+export type NamedFilter = (typeof NAMED_FILTERS)[number];
+
+/** Selects entries. Every field given must match; a list matches any of its values. */
+export interface EntryFilter {
+  kind?: string | string[];
+  signer?: Key | Key[];
+  /** The entry's addressee: a member key or `role:<name>`. */
+  to?: string | string[];
+  /** The worker type of the task the entry belongs to. */
+  workerType?: string | string[];
+  /** An entry this entry names in its references. */
+  ref?: Hash | Hash[];
+  named?: NamedFilter;
+}
+
+/** A valid entry, as readers see it. Its signer is the key that signed it. */
+export interface EntryView {
+  hash: Hash;
+  signer: Key;
+  kind: string;
+  refs: Envelope['refs'];
+  to: string | null;
+  /** Task posts only: the charter version the task runs under. */
+  under?: Hash | null;
+  body: Record<string, unknown>;
+  ts: number;
+}
+
+export function entryView(e: ValidEntry): EntryView {
+  const v: EntryView = {
+    hash: e.hash,
+    signer: e.signer,
+    kind: e.env.kind,
+    refs: clone(e.env.refs),
+    to: e.env.to ?? null,
+    body: clone(e.env.body),
+    ts: e.env.ts,
+  };
+  if (e.env.kind === 'task.post') v.under = e.env.under ?? null;
+  return v;
+}
+
+const FILTER_FIELDS = new Set(['kind', 'signer', 'to', 'workerType', 'ref', 'named']);
+
+/** Check a filter, or a named filter's name, and return it as a filter. Throws `bad_request`. */
+export function toFilter(f: EntryFilter | NamedFilter | undefined): EntryFilter {
+  const bad = (why: string) =>
+    new BitbreakError('bad_request', `invalid entry filter: ${why}`, { rule: 'invalid-filter' });
+  if (f === undefined) return {};
+  if (typeof f === 'string') f = { named: f };
+  if (typeof f !== 'object' || f === null || Array.isArray(f)) throw bad('a filter is an object or a named filter');
+  for (const k of Object.keys(f)) if (!FILTER_FIELDS.has(k)) throw bad(`unknown field "${k}"`);
+  for (const k of ['kind', 'signer', 'to', 'workerType', 'ref'] as const) {
+    const v = f[k];
+    if (v !== undefined && !(oneOrMany<unknown>(v) ?? []).every((x) => typeof x === 'string'))
+      throw bad(`${k} must be text or a list of text`);
+  }
+  if (f.named !== undefined && !(NAMED_FILTERS as readonly string[]).includes(f.named))
+    throw bad(`"${f.named}" is not one of ${NAMED_FILTERS.join(', ')}`);
+  return f;
+}
+
+/** The task an entry belongs to: the task it posts, or the task of the claim or delivery it names. */
+function taskOfEntry(st: ColonyState, e: ValidEntry): TaskInfo | undefined {
+  const r = e.env.refs;
+  switch (e.env.kind) {
+    case 'task.post':
+      return st.tasks.get(e.hash);
+    case 'task.claim':
+    case 'task.withdraw':
+      return st.tasks.get(r.task as Hash);
+    case 'task.renew':
+    case 'task.release':
+    case 'task.fail':
+    case 'task.deliver':
+      return claimOf(st, r.claim as Hash)?.t;
+    case 'task.judge':
+      return deliveryOf(st, r.delivery as Hash)?.t;
+    default:
+      return undefined;
+  }
+}
+
+function matchesNamed(st: ColonyState, e: ValidEntry, name: NamedFilter, me: Key): boolean {
+  const kind = e.env.kind;
+  switch (name) {
+    case 'laws':
+      return kind === 'genesis' || kind.startsWith('doc.') || kind.startsWith('member.');
+    case 'work':
+      return kind.startsWith('task.') || kind.startsWith('rec:');
+    case 'addressed-to-me': {
+      if (kind === 'member.invite') return e.env.body.key === me;
+      const to = e.env.to;
+      if (to === undefined) return false;
+      const rules = kind === 'task.post' ? rulesUnder(st, e.env.under ?? null) : st.rules;
+      return matchesAddressee(st, me, to, rules);
+    }
+    case 'verdicts-i-owe': {
+      if (kind !== 'task.deliver') return false;
+      const t = deliveryOf(st, e.hash)?.t;
+      return t?.current === e.hash && mayJudge(st, me, e.hash);
+    }
+  }
+}
+
+/** Whether a valid entry matches a filter, for the member `me`. */
+export function entryMatches(st: ColonyState, e: ValidEntry, f: EntryFilter, me: Key): boolean {
+  const kinds = oneOrMany(f.kind);
+  if (kinds && !kinds.includes(e.env.kind)) return false;
+  const signers = oneOrMany(f.signer);
+  if (signers && !signers.includes(e.signer)) return false;
+  const to = oneOrMany(f.to);
+  if (to && (e.env.to === undefined || !to.includes(e.env.to))) return false;
+  const types = oneOrMany(f.workerType);
+  if (types) {
+    const wt = taskOfEntry(st, e)?.workerType;
+    if (wt === undefined || wt === null || !types.includes(wt)) return false;
+  }
+  const refs = oneOrMany(f.ref);
+  if (refs && !Object.values(e.env.refs).some((v) => (Array.isArray(v) ? v : [v]).some((h) => refs.includes(h))))
+    return false;
+  return f.named === undefined || matchesNamed(st, e, f.named, me);
+}
+
+/** The valid entries that match a filter, in log order. */
+export function entriesView(st: ColonyState, f: EntryFilter, me: Key): EntryView[] {
+  return st.entries.filter((e) => entryMatches(st, e, f, me)).map(entryView);
+}
+
+export function invalidView(st: ColonyState): InvalidEntry[] {
+  return st.invalid.map((e) => ({ ...e }));
 }
 
 /** Find a task by its id, or by its poster and label. A key holds no `/`, so `<poster>/<label>` splits at the first one. */
