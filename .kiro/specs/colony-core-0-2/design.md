@@ -97,6 +97,7 @@ flowchart LR
 | `datadir`, `errors` | New | The data dir and the colony it holds; `BitbreakError` |
 | `cipher` | New | The colony cipher, which a password encrypts entries and blocks with (see Storage and Network) |
 | `log` | New | Replay wired to the log: signers' keys, debounced replays, and the checks on open that need the entries |
+| `leases` | New | Lease lapse by the node's clock, with its grace, for the Writer, the Reader and the worker runtime |
 | `handlers/*`, `handler` | Reused | OpenAI-compatible chat, command, HTTP and mock handlers |
 | `checks` | Reused from `receipt` | The task checks: `min_chars`, `max_chars`, `contains`, `regex`, `json` |
 | `entries` | New | The envelope, the kinds and their schemas |
@@ -185,7 +186,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 - Builds the envelope, fills in references from ids the caller passed, and validates the body against the kind's schema.
 - Runs the kind's guard against the current replayed state, the same function Replay uses. A failing guard throws `not_allowed`, `wrong_state` or `invalid_reference`, naming the rule.
 - Adds node-side checks that aren't replay rules: a live lease held by another member (10.4), failing task checks on an acceptance (11.2), and an unreadable rules block (7.4).
-- Appends through OrbitDB, waits for Replay to apply the entry, and returns its hash.
+- Appends through OrbitDB, waits for Replay to apply the entry, and returns its hash. If an entry that arrived after the check and sorts before the new one has made it invalid, it throws that rule's error instead, with the new entry's hash in `details.entry`.
 - Serializes its own appends, so two calls on one node can't pass the same guard concurrently.
 
 ### Replay

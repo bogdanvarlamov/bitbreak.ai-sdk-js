@@ -40,6 +40,8 @@ export class ColonyLog {
   ) {
     this.state = replay(handle.founder, []);
     handle.db.events.on('update', this.onUpdate);
+    // Replay what the log already holds, as on a restart, without waiting for an update.
+    this.schedule();
   }
 
   /** Create a new colony log, founded by this peer's member key. */
