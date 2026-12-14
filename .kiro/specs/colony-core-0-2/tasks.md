@@ -58,7 +58,7 @@ Build `@bitbreak/sdk` 0.2.0 on branch `v0.2.0`, which starts from the released 0
 
 - [ ] 9. End-to-end verification
   - [x] 9.1 Write the three-node scenario: found with two founding members, put a charter in force, invite a third member, run a plan to completion that includes replacing a stuck task, close the colony, and compare the three nodes' states. _Requirements: 18.1_
-  - [ ] 9.2 Write the adversarial suite: a helper that appends raw entries through OrbitDB, skipping the Writer, and one test per kind showing that an entry its signer wasn't allowed to write changes no node's state. _Requirements: 18.2_
+  - [x] 9.2 Write the adversarial suite: a helper that appends raw entries through OrbitDB, skipping the Writer, and one test per kind showing that an entry its signer wasn't allowed to write changes no node's state. _Requirements: 18.2_
   - [ ] 9.3 Test late entries across nodes: a node cut off from the others writes entries, reconnects, and the other nodes' state and follow feeds include them. _Requirements: 4.5, 15.4_
 
 - [ ] 10. Documentation and release

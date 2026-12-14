@@ -114,6 +114,29 @@ export const stateOf = (n: BitbreakNode): ColonyState => (n as any).held.log.sta
 /** Whether a node has replayed an entry and found it valid. */
 export const replayed = (n: BitbreakNode, hash: Hash): boolean => stateOf(n).kinds.has(hash);
 
+/** An entry as a modified node writes it: any kind, references and body, checked by nobody. */
+export interface RawDraft {
+  kind: string;
+  refs?: Record<string, Hash | Hash[]>;
+  body?: Record<string, unknown>;
+  /** A member key or `role:<name>`. */
+  to?: string;
+  /** Task posts only: the charter version the task names. Defaults to null. */
+  under?: Hash | null;
+}
+
+/**
+ * Append an entry to a node's colony log through OrbitDB, skipping the Writer and every check it
+ * makes, as a modified node would. OrbitDB signs the entry with the node's member key. Resolves
+ * with the entry's hash.
+ */
+export function appendRaw(n: BitbreakNode, { kind, refs = {}, body = {}, to, under = null }: RawDraft): Promise<Hash> {
+  const payload: Record<string, unknown> = { v: 1, kind, refs, body, ts: Date.now() };
+  if (to !== undefined) payload.to = to;
+  if (kind === 'task.post') payload.under = under;
+  return (n as any).held.log.db.add(payload);
+}
+
 /** The lines a node started by startNode has logged. */
 export const logLines = (n: BitbreakNode): string[] => (n as any).opts.logger.lines;
 
