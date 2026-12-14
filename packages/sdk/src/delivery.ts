@@ -9,23 +9,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getBytes, pin, putBytes } from './blocks.js';
-import type { DeliveryMethod, DeliveryOutcome, DeliverySpec, ExpectSpec } from './types.js';
+import type { DeliveryMethod, DeliveryOutcome, DeliverySpec } from './results.js';
 
 export const METHODS: DeliveryMethod[] = ['auto', 'inline', 'ipfs', 'local', 'git', 's3', 'none'];
 const MIRROR_ONLY = new Set(['local', 'git', 's3']);
 const DEFAULT_INLINE_MAX_BYTES = 32 * 1024;
 
-/** Prose words that used to select a transport. Only used to warn. */
-export const LEGACY_TRANSPORT_WORDS =
-  /\b(ipfs|s3|bucket|git|commit|branch|push|local file|save locally|deliver(?:ed)? (?:as|to) a local)\b/i;
-
 export interface NormalizedDelivery {
   method: DeliveryMethod;
   requested_method: string;
-  requester: string | null;
-  confirm: boolean;
-  confirm_by: string | null;
-  expect: ExpectSpec | null;
   max_inline_bytes: number;
 }
 
@@ -56,10 +48,6 @@ export function normalizeDelivery(
   return {
     method: resolved,
     requested_method: method,
-    requester: spec.requester || null,
-    confirm: spec.confirm === undefined ? true : spec.confirm === true || spec.confirm === 'true',
-    confirm_by: spec.confirm_by || null,
-    expect: spec.expect && typeof spec.expect === 'object' ? spec.expect : null,
     max_inline_bytes:
       Number.isFinite(spec.max_inline_bytes) && spec.max_inline_bytes > 0
         ? spec.max_inline_bytes
@@ -120,15 +108,13 @@ async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array, pas
   }
 }
 
-/** Store a result for peers. Returns the outcome recorded in task_completed. Never throws after storage. */
+/** Store a result for peers. Returns the outcome recorded in the result record. Never throws after storage. */
 export async function deliver(
-  task: { task_id: string; delivery_spec?: any; delivery?: any },
+  task: { label: string; delivery?: DeliverySpec | DeliveryMethod | null },
   out: Output,
   ctx: DeliverContext,
 ): Promise<DeliveryOutcome> {
-  const spec = normalizeDelivery(task.delivery_spec !== undefined ? task.delivery_spec : task.delivery, {
-    warn: ctx.warn,
-  });
+  const spec = normalizeDelivery(task.delivery, { warn: ctx.warn });
   const warnings: string[] = [];
 
   let primary: string = spec.method === 'none' ? 'none' : MIRROR_ONLY.has(spec.method) ? 'auto' : spec.method;
@@ -157,7 +143,7 @@ export async function deliver(
     try {
       pinned = await pin(ctx.ipfs, cid);
     } catch (err: any) {
-      ctx.warn(`could not pin result block for task ${task.task_id} (${err.message})`);
+      ctx.warn(`could not pin result block for task ${task.label} (${err.message})`);
     }
     res.artifact_cid = cid;
     if (ctx.password) res.encrypted = true;
@@ -178,7 +164,7 @@ export async function deliver(
       try {
         fs.mkdirSync(ctx.outputDir, { recursive: true });
         const ext = EXT[out.contentType] || (out.text !== null ? 'txt' : 'bin');
-        const file = path.join(ctx.outputDir, `${String(task.task_id).replace(/[^\w.-]/g, '_')}.${ext}`);
+        const file = path.join(ctx.outputDir, `${String(task.label).replace(/[^\w.-]/g, '_')}.${ext}`);
         fs.writeFileSync(file, out.bytes);
         mirror.ok = true;
         mirror.detail = `path=${file}`;

@@ -1,33 +1,26 @@
-export { createNode, BitbreakNode } from './node.js';
-export type { Invite, NodeIdentity, OpenWorkingGroupOptions, RunOptions, WorkingGroupSpec } from './node.js';
-export type { Activity, ExternalClaim } from './group.js';
-export type { AcceptFn, AcceptVerdict, Handler, HandlerContext, HandlerResult, Task, WorkOptions } from './handler.js';
-export { consoleLogger, silentLogger, resolveOptions } from './options.js';
+// @bitbreak/sdk 0.2: colonies that live in one log, members that are keys, and a replay every node
+// runs that ignores entries their signers weren't allowed to write.
+export { SDK_VERSION, PROTOCOL, versionLine } from './version.js';
+export { ontologyText, ontologyHash, ONTOLOGY_SHA256, ONTOLOGY_SOURCE } from './ontology.js';
+export * from './entries.js';
+export * from './rules.js';
+export * from './checks.js';
+export * from './replay.js';
+export { fetchArtifact } from './results.js';
 export type {
-  Logger,
-  NodeOptions,
-  ResolvedOptions,
-  NetworkOptions,
-  TrustOptions,
-  WriteAccessOptions,
-  ChannelOptions,
-} from './options.js';
-export * from './types.js';
-export { buildTaskEvent } from './queue.js';
-export { buildPlanEvent, nextPlanAction, planProgress, isStuck } from './plan.js';
-export {
-  applyEntry,
-  evaluateTask,
-  receiptAuthority,
-  effectiveMaxAttempts,
-  parseLogEntry,
-  newGroupState,
-  shortId,
-} from './state.js';
+  AcceptedResult,
+  Artifact,
+  DeliveryMethod,
+  DeliveryOutcome,
+  DeliverySpec,
+  Result,
+  ResultRecord,
+} from './results.js';
+export { acceptIfChecksPass } from './handler.js';
+export type { AcceptFn, AcceptVerdict, Handler, HandlerContext, HandlerResult, Task, WorkOptions } from './handler.js';
+export { consoleLogger, silentLogger } from './options.js';
+export type { Logger } from './options.js';
 export { normalizeDelivery, isTextType, toOutput } from './delivery.js';
-export { validateResult } from './receipt.js';
-export { seal, unseal } from './seal.js';
-
 import { command } from './handlers/command.js';
 import { http } from './handlers/http.js';
 import { mock } from './handlers/mock.js';
@@ -36,13 +29,12 @@ export type { CommandOptions } from './handlers/command.js';
 export type { HttpOptions } from './handlers/http.js';
 export type { MockOptions } from './handlers/mock.js';
 export type { OpenAIChatOptions } from './handlers/openai.js';
-
 /** Built-in handlers. */
 export const handlers = { openaiChat, command, http, mock };
 export { openaiChat, command, http, mock };
 
-/** 32 random bytes as 64 hex characters, for network.swarmKey. */
-export async function generateSwarmKey(): Promise<string> {
+/** 32 random bytes as 64 hex characters: a private colony's network key. */
+export async function generateNetworkKey(): Promise<string> {
   const { randomBytes } = await import('node:crypto');
   return randomBytes(32).toString('hex');
 }

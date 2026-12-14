@@ -1,7 +1,7 @@
 // command: run a process per task. This is how Python scripts, ComfyUI clients, PDF builders and
 // any other CLI take part.
 //
-// stdin   one JSON object: { "task": {...}, "inputs": { "<task_id>": { "contentType", "text" | "base64" } } }
+// stdin   one JSON object: { "task": {...}, "inputs": { "<task id>": { "label", "contentType", "text" | "base64" } } }
 // stdout  format "raw" (default): the output bytes, with contentType from the options.
 //         format "json": { "output": "..." } or { "output_base64": "..." }, plus optional
 //         "contentType" and "meta".
@@ -23,12 +23,12 @@ export interface CommandOptions {
 }
 
 export function encodeInputs(inputs: HandlerContext['inputs']) {
-  const out: Record<string, { contentType: string; text?: string; base64?: string }> = {};
+  const out: Record<string, { label: string; contentType: string; text?: string; base64?: string }> = {};
   for (const [id, r] of Object.entries(inputs || {})) {
     out[id] =
       r.text !== null && isTextType(r.contentType)
-        ? { contentType: r.contentType, text: r.text }
-        : { contentType: r.contentType, base64: Buffer.from(r.bytes).toString('base64') };
+        ? { label: r.label, contentType: r.contentType, text: r.text }
+        : { label: r.label, contentType: r.contentType, base64: Buffer.from(r.bytes).toString('base64') };
   }
   return out;
 }

@@ -13,7 +13,7 @@ export interface MockOptions {
 
 export function mock(options: MockOptions = {}): Handler {
   return async (task, ctx) => {
-    const p: any = task.payload && typeof task.payload === 'object' ? task.payload : {};
+    const p: any = task.data && typeof task.data === 'object' ? task.data : {};
     const delay = p.mock_delay_ms ?? options.delayMs;
     if (delay) {
       await new Promise<void>((resolve, reject) => {
@@ -29,7 +29,7 @@ export function mock(options: MockOptions = {}): Handler {
     let output: string | Uint8Array;
     if (p.mock_output !== undefined) output = String(p.mock_output);
     else if (typeof options.output === 'function') output = options.output(task, ctx.inputs);
-    else output = options.output ?? `mock result for task ${task.task_id}`;
+    else output = options.output ?? `mock result for task ${task.label}`;
     return { output, contentType: options.contentType, model: 'mock', finishReason: 'stop' };
   };
 }

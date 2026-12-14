@@ -16,7 +16,7 @@ export interface OpenAIChatOptions {
   temperature?: number;
   /** Abort a request after this long. Defaults to OPENAI_TIMEOUT_MS, then 600000. */
   timeoutMs?: number;
-  /** Builds the user message. Defaults to the task id, type, instructions and payload. */
+  /** Builds the user message. Defaults to the task's label, type, instructions, data, last reason and inputs. */
   prompt?: (task: Parameters<Handler>[0], inputs: Parameters<Handler>[1]['inputs']) => string;
 }
 
@@ -46,13 +46,14 @@ export function resolveBaseUrl(raw: string): string {
 
 function defaultPrompt(task: Parameters<Handler>[0], inputs: Parameters<Handler>[1]['inputs']) {
   const parts = [
-    `Task ID: ${task.task_id}`,
-    `Type: ${task.worker_type}`,
+    `Task: ${task.label}`,
+    task.worker_type ? `Type: ${task.worker_type}` : '',
     task.instructions ? `Instructions: ${task.instructions}` : '',
-    `Payload: ${JSON.stringify(task.payload)}`,
+    task.data != null ? `Data: ${JSON.stringify(task.data)}` : '',
+    task.last_reason ? `The last attempt was sent back or failed because: ${task.last_reason}` : '',
   ];
-  for (const [id, r] of Object.entries(inputs || {})) {
-    parts.push(`Input from task ${id}:\n${r.text ?? `(${r.bytes.length} bytes of ${r.contentType})`}`);
+  for (const r of Object.values(inputs || {})) {
+    parts.push(`Input from task ${r.label}:\n${r.text ?? `(${r.bytes.length} bytes of ${r.contentType})`}`);
   }
   return parts.filter(Boolean).join('\n');
 }
