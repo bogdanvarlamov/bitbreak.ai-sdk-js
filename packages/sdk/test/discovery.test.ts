@@ -42,6 +42,9 @@ describe('the colony topic', { concurrency: false }, () => {
         toWorker.bootstrap.every((a) => !a.includes(peerIdOf(j))),
         "the worker's details don't name the judge's node",
       );
+      // open() resolves once the genesis arrived; an invitation another node wrote can come after it.
+      for (const n of [j, w])
+        await until(async () => (await n.needs()).invitation, 30000, 'each to see its invitation');
       const joins = [await j.join(), await w.join()];
       await until(() => joins.every((h) => replayed(f, h)), 30000, 'F to replay both joins');
       await until(() => connected(j, w), 30000, 'the judge to reach the worker through the colony topic');
