@@ -37,12 +37,12 @@ Sub-tasks 5.5 and 6.7 were added after task 9, from the user's decisions on find
 
 - [x] 4. Checkpoint: the pure core builds, and every unit and property-based test passes.
 
-- [ ] 5. Storage, network and the Writer
+- [x] 5. Storage, network and the Writer
   - [x] 5.1 Implement the data dir: the member key made on first start and reused, `colony.json`, and `colony.secret.json` readable only by the operator's account; one colony per data dir; several nodes per process. _Requirements: 1.1, 1.2, 1.4, 1.5, 2.6_
   - [x] 5.2 Change the network module: the log named `bitbreak/0.2/<founder key>/<nonce>` with open write access and optional password encryption, public and private colonies with the network key, and connection status with the time of the last update. _Requirements: 2.3, 2.4, 3.1, 3.4_
   - [x] 5.3 Wire Replay to the log: resolve and cache signers' keys, decrypt payloads, recompute on every update with a debounce, and detect an unsupported protocol version and a wrong password on open. _Requirements: 3.2, 3.3, 4.4, 4.5, 19.2_
   - [x] 5.4 Implement the Writer: build envelopes, run the kind's guard against the current state, add the node-side checks (live leases, task checks on acceptance, unreadable rules), serialize appends, wait for Replay, and throw `BitbreakError` with its codes. _Requirements: 4.8, 7.4, 10.4, 11.2_
-  - [ ] 5.5 Announce each node's addresses on the colony's own pubsub topic, and dial the colony's nodes it learns of there, so that a node connected to any of the colony's nodes reaches the others without mDNS and without writing addresses to the log. Extend the end-to-end tests: with mDNS off, a member the founder invited reaches a member another member invited, and as the judge of that member's task fetches its results. _Requirements: 3.1, 3.5_
+  - [x] 5.5 Announce each node's addresses on the colony's own pubsub topic, and dial the colony's nodes it learns of there, so that a node connected to any of the colony's nodes reaches the others without mDNS and without writing addresses to the log. Extend the end-to-end tests: with mDNS off, a member the founder invited reaches a member another member invited, and as the judge of that member's task fetches its results. _Requirements: 3.1, 3.5_
 
 - [ ] 6. Node API and reading
   - [x] 6.1 Implement the colony and membership calls: `createNode`, `key`, `found`, `open`, `invite`, `join` and `leave`, with colony details as one string. _Requirements: 1.3, 2.1, 2.5, 3.1, 5.1, 5.4, 5.5, 5.7_

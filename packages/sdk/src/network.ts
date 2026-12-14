@@ -5,14 +5,15 @@
 // genesis is real. Its write access is open: Replay decides whose entries count, and OrbitDB's access
 // controllers can't follow invitations made after a log exists. A private colony's network key is a
 // libp2p private-network key, so nodes without it can't connect at all. A colony's password encrypts
-// its entries through OrbitDB's entry encryption, with the colony cipher.
+// its entries through OrbitDB's entry encryption, with the colony cipher. The colony's nodes find
+// each other by announcing their addresses on the colony's own pubsub topic.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { libp2pDefaults } from '@helia/libp2p';
 import { gossipsub } from '@libp2p/gossipsub';
 import { mdns } from '@libp2p/mdns';
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from '@libp2p/crypto/keys';
-import { multiaddr } from '@multiformats/multiaddr';
+import { multiaddr, type Multiaddr } from '@multiformats/multiaddr';
 import { createOrbitDB, IPFSAccessController, isValidAddress } from '@orbitdb/core';
 import { LevelBlockstore } from 'blockstore-level';
 import { createHelia } from 'helia';
@@ -30,6 +31,11 @@ const NETWORK_KEY = /^[0-9a-fA-F]{64}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const ANNOUNCE_MS = 15000;
 const ANNOUNCE_AFTER_WRITE_MS = 2500;
+/** How long a node waits, after another node joins the colony's topic, to announce its addresses. */
+const ANNOUNCE_ADDRESSES_SOON_MS = 500;
+/** The most addresses a node announces, and dials from one announcement. */
+const MAX_ANNOUNCED_ADDRESSES = 16;
+const DIAL_TIMEOUT_MS = 10000;
 const REDIAL_MS = 10000;
 
 export interface PeerConfig {
@@ -190,6 +196,7 @@ export class LogHandle {
   private syncErrors = 0;
   private closed = false;
   private readonly onConnect = () => this.announceSoon();
+  private readonly stopDiscovery: () => void;
 
   constructor(
     readonly peer: Peer,
@@ -209,6 +216,7 @@ export class LogHandle {
     peer.ipfs.libp2p.addEventListener('peer:connect', this.onConnect);
     // Heals entries a node failed to verify or never saw. One small pubsub message per log.
     this.timers.push(setInterval(() => announceHeads(db), ANNOUNCE_MS));
+    this.stopDiscovery = startDiscovery(this);
     if (!peer.private && peer.config.network.rendezvousMs > 0) startRendezvous(this, this.timers);
   }
 
@@ -256,6 +264,7 @@ export class LogHandle {
     for (const t of this.timers) clearInterval(t);
     if (this.announceTimer) clearTimeout(this.announceTimer);
     this.peer.ipfs.libp2p.removeEventListener('peer:connect', this.onConnect);
+    this.stopDiscovery();
     await bounded(this.db.close());
   }
 }
@@ -402,6 +411,96 @@ function startRendezvous(log: LogHandle, timers: NodeJS.Timeout[]) {
   };
   round();
   timers.push(setInterval(round, ms));
+}
+
+/** The colony's own pubsub topic, where its nodes announce their addresses. */
+export function nodesTopic(address: string): string {
+  return `${PROTOCOL}/nodes${address}`;
+}
+
+/**
+ * Finding the colony's nodes (3.5). The node announces its addresses on the colony's own topic when
+ * it opens the log, soon after another node joins the topic, and every 15 s, and dials the nodes it
+ * hears of there that it isn't connected to. Gossipsub relays each announcement through the nodes on
+ * the topic, so a node connected to any of the colony's nodes hears of all of them, also without
+ * mDNS. Addresses never enter the log. Returns a function that stops it.
+ */
+function startDiscovery(log: LogHandle): () => void {
+  const { ipfs, config } = log.peer;
+  const libp2p = ipfs.libp2p;
+  const pubsub = libp2p.services.pubsub;
+  const topic = nodesTopic(log.address);
+  const self = libp2p.peerId.toString();
+  /** When this node last dialed each node it heard of, by its clock. */
+  const dialed = new Map<string, number>();
+  let soon: NodeJS.Timeout | null = null;
+  let stopped = false;
+
+  const announce = () => {
+    if (stopped) return;
+    const addrs = addressesOf(log.peer).slice(0, MAX_ANNOUNCED_ADDRESSES);
+    pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ addrs }))).catch(() => {});
+  };
+  const announceSoon = () => {
+    if (stopped || soon) return;
+    soon = setTimeout(() => {
+      soon = null;
+      announce();
+    }, ANNOUNCE_ADDRESSES_SOON_MS);
+  };
+  const onMessage = (evt: any) => {
+    const msg = evt.detail;
+    // Only signed announcements: the peer id that signed one is the node it names.
+    if (stopped || msg?.topic !== topic || msg.type !== 'signed') return;
+    const from = msg.from.toString();
+    if (from === self || libp2p.getConnections(msg.from).length > 0) return;
+    const last = dialed.get(from);
+    if (last !== undefined && Date.now() - last < ANNOUNCE_MS) return;
+    const addrs = announcedAddresses(msg.data, from);
+    if (!addrs.length) return;
+    dialed.set(from, Date.now());
+    libp2p.dial(addrs, { signal: AbortSignal.timeout(DIAL_TIMEOUT_MS) }).then(
+      () => config.logger.info(`🔗 found colony node ${from.slice(0, 6)}…${from.slice(-4)} on the colony's topic`),
+      (err: any) => config.logger.debug?.(`could not dial colony node ${from}: ${err.message}`),
+    );
+  };
+  const onSubscriptionChange = (evt: any) => {
+    if (evt.detail?.subscriptions?.some((s: any) => s.topic === topic && s.subscribe)) announceSoon();
+  };
+  pubsub.addEventListener('message', onMessage);
+  pubsub.addEventListener('subscription-change', onSubscriptionChange);
+  pubsub.subscribe(topic);
+  const timer = setInterval(announce, ANNOUNCE_MS);
+  announce();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    if (soon) clearTimeout(soon);
+    pubsub.removeEventListener('message', onMessage);
+    pubsub.removeEventListener('subscription-change', onSubscriptionChange);
+    try {
+      pubsub.unsubscribe(topic);
+    } catch {}
+  };
+}
+
+/** The addresses an announcement gives for its sender, the peer that signed it. Any others are ignored. */
+export function announcedAddresses(data: Uint8Array, from: string): Multiaddr[] {
+  let body: any;
+  try {
+    body = JSON.parse(new TextDecoder().decode(data));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(body?.addrs)) return [];
+  const out: Multiaddr[] = [];
+  for (const a of body.addrs.slice(0, MAX_ANNOUNCED_ADDRESSES)) {
+    if (typeof a !== 'string' || !a.endsWith(`/p2p/${from}`)) continue;
+    try {
+      out.push(multiaddr(a));
+    } catch {}
+  }
+  return out;
 }
 
 /**

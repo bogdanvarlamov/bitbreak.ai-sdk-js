@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { getBytes, putBytes } from '../src/blocks.js';
 import { ColonyCipher } from '../src/cipher.js';
-import { createLog, logName, openLog, parseLogName } from '../src/network.js';
+import { announcedAddresses, createLog, logName, nodesTopic, openLog, parseLogName } from '../src/network.js';
 import { BitbreakError, PROTOCOL, generateNetworkKey, type BitbreakErrorCode } from '../src/index.js';
 import { K } from './colony.js';
 import { startPeer, stopPeers, tcpAddress, until, type TestPeer } from './peers.js';
@@ -20,6 +20,25 @@ describe('log names', () => {
     assert.deepEqual(parseLogName(name), { protocol: PROTOCOL, founder: K[0], nonce });
     assert.equal(parseLogName(`bitbreak/0.3/${K[0]}/${nonce}`)?.protocol, 'bitbreak/0.3');
     assert.equal(parseLogName('queue-default'), null);
+  });
+});
+
+describe('address announcements', () => {
+  test('a node dials only the addresses an announcement gives for its sender, at most 16', () => {
+    const from = '12D3KooWADHmnfGfKh6rooZzkSrnDfqWjXGG9KxEfY4DUN1my69X';
+    const other = '12D3KooWDx8BcvXfvqDYak4MKyrbP23PTLwQNyDEnkagWU346eK2';
+    const mine = (port: number) => `/ip4/127.0.0.1/tcp/${port}/p2p/${from}`;
+    const say = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
+    assert.equal(nodesTopic('/orbitdb/zdpuColony'), `${PROTOCOL}/nodes/orbitdb/zdpuColony`);
+    const got = announcedAddresses(say({ addrs: [mine(1), `/ip4/10.0.0.9/tcp/2/p2p/${other}`, 7, mine(3)] }), from);
+    assert.deepEqual(
+      got.map((a) => a.toString()),
+      [mine(1), mine(3)],
+    );
+    const many = Array.from({ length: 20 }, (_, i) => mine(1000 + i));
+    assert.equal(announcedAddresses(say({ addrs: many }), from).length, 16);
+    assert.deepEqual(announcedAddresses(new TextEncoder().encode('not json'), from), []);
+    assert.deepEqual(announcedAddresses(say({ addrs: 'one' }), from), []);
   });
 });
 

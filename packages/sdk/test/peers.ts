@@ -140,6 +140,13 @@ export function appendRaw(n: BitbreakNode, { kind, refs = {}, body = {}, to, und
 /** The lines a node started by startNode has logged. */
 export const logLines = (n: BitbreakNode): string[] => (n as any).opts.logger.lines;
 
+/** A node's libp2p peer id, once it holds a colony. */
+export const peerIdOf = (n: BitbreakNode): string => (n as any).held.peer.ipfs.libp2p.peerId.toString();
+
+/** Whether node `a` has a connection to node `b`. */
+export const connected = (a: BitbreakNode, b: BitbreakNode): boolean =>
+  (a as any).held.peer.ipfs.libp2p.getConnections().some((c: any) => c.remotePeer.toString() === peerIdOf(b));
+
 /** Matches a BitbreakError with this code, and this rule when one is given. */
 export const refused = (code: BitbreakErrorCode, rule?: string) => (err: unknown) =>
   err instanceof BitbreakError && err.code === code && (rule === undefined || err.rule === rule);

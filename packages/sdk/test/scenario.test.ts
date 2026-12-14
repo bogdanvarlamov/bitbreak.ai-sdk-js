@@ -68,8 +68,8 @@ describe('founding to closure on three nodes', { concurrency: false }, () => {
   });
 
   test('the co-founder invites a third member, who joins by accepting the charter', T, async () => {
-    // Tests run without LAN discovery, so a node connects only to the nodes its colony details name.
-    // The co-founder's details name its own node and the founder's, so M connects to both.
+    // The co-founder's details name its own node and the founder's, so M dials both. A member that
+    // the founder invites finds the others through the colony's topic (discovery.test.ts).
     const { invitation, details } = await c.invite(m.key);
     await m.open(details);
     await until(async () => (await m.needs()).invitation?.hash === invitation, 30000, 'M to see its invitation');
