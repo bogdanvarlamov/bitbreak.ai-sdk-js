@@ -1,6 +1,13 @@
 // Node options. Nothing in the SDK reads process.env: the daemon maps environment variables onto
 // these options (see @bitbreak/daemon), and library users pass them directly. Whether a colony is
 // private, its network key and its password come from the colony, never from options.
+import { isKey, type Key } from './entries.js';
+
+/**
+ * The members whose tasks this node's handlers take: `members`, every member, or the members
+ * listed. A node setting: it decides what this node does, not what counts in the log.
+ */
+export type Trust = 'members' | { members: Key[] };
 
 export interface Logger {
   debug?(msg: string): void;
@@ -29,12 +36,15 @@ export interface NodeOptions {
   dataDir: string;
   network?: NetworkOptions;
   logger?: Logger;
+  /** The members whose tasks this node's handlers take. Defaults to `members`: every member. */
+  trust?: Trust;
 }
 
 export interface ResolvedOptions {
   dataDir: string;
   network: Required<NetworkOptions>;
   logger: Logger;
+  trust: Trust;
 }
 
 const nonNeg = (v: number | undefined, d: number, name: string) => {
@@ -72,5 +82,19 @@ export function resolveOptions(o: NodeOptions): ResolvedOptions {
       rendezvousMs: nonNeg(net.rendezvousMs, 30000, 'network.rendezvousMs'),
     },
     logger: o.logger || consoleLogger,
+    trust: resolveTrust(o.trust),
   };
+}
+
+function resolveTrust(t: Trust | undefined): Trust {
+  if (t === undefined || t === 'members') return 'members';
+  const keys = typeof t === 'object' && t !== null ? t.members : undefined;
+  if (!Array.isArray(keys) || !keys.every(isKey))
+    throw new Error('option "trust" must be "members" or { members: [member keys] }');
+  return { members: [...keys] };
+}
+
+/** Whether a node with this trust takes the tasks `poster` posts. */
+export function trusts(trust: Trust, poster: Key): boolean {
+  return trust === 'members' || trust.members.includes(poster);
 }

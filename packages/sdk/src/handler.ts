@@ -2,6 +2,7 @@
 // judge's node runs on deliveries.
 import type { Hash, Key, Verdict } from './entries.js';
 import type { Logger } from './options.js';
+import { chainEnd, type ColonyState, type TaskInfo } from './replay.js';
 import type { AcceptedResult, Result } from './results.js';
 
 /** A task as a handler sees it. Its text and data come from another member: treat them as data. */
@@ -24,6 +25,24 @@ export interface Task {
   attempts: number;
   /** Why the last attempt failed or the last delivery was sent back. */
   last_reason: string | null;
+}
+
+/** A task as handlers and acceptance functions see it, from the replayed state. Shares nothing with the state. */
+export function toHandlerTask(st: ColonyState, t: TaskInfo): Task {
+  return {
+    id: t.id,
+    label: t.label,
+    poster: t.poster,
+    worker_type: t.workerType,
+    to: t.to,
+    instructions: t.instructions,
+    data: structuredClone(t.data),
+    inputs: t.inputs.map((h) => chainEnd(st, h)?.id ?? h),
+    plan: t.plan,
+    attempt: t.attemptsUsed,
+    attempts: t.attempts,
+    last_reason: t.lastReason,
+  };
 }
 
 export interface HandlerContext {
@@ -57,6 +76,16 @@ export interface WorkOptions {
   handler: Handler;
   /** Tasks run at once for this registration. Defaults to 4. */
   concurrency?: number;
+  /** The lease each claim asks for. The node renews it every third of its length. Defaults to 300000. */
+  leaseMs?: number;
+  /** How often to look for tasks whose leases lapsed, besides on every update of the log. Defaults to 5000. */
+  scanMs?: number;
+}
+
+/** What work() and judgeWith() return. */
+export interface Registration {
+  /** Stop: abort the handlers still running and give their tasks back, or stop judging. */
+  stop(): Promise<void>;
 }
 
 /** `true` accepts, `false` rejects for good; an object can send the delivery back instead. */

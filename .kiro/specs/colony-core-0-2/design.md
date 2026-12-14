@@ -157,7 +157,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 | Operation | Method | Returns |
 | --- | --- | --- |
-| Create identity | `createNode({ dataDir, network?, logger? })`, then `node.key` | The member key, before any colony exists |
+| Create identity | `createNode({ dataDir, network?, logger?, trust? })`, then `node.key` | The member key, before any colony exists. `trust` is the node setting the worker runtime reads (16.2). |
 | Found | `node.found({ name, private?, password? })` | Colony details |
 | Open | `node.open(details, { timeoutMs? })` | The colony's state once synced: OrbitDB adds a head only with every entry before it, so once the log holds the genesis it holds what the colony's nodes sent. A data dir that holds a colony opens it again on `createNode`. |
 | Invite | `node.invite(key)` | The invitation, and colony details to pass on |
@@ -176,7 +176,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Blocks | `node.putBlock(bytes)`, `node.getBlock(cid, { timeoutMs? })` | CID, bytes |
 | Read | `node.colony()`, `node.task(id)`, `node.tasks(query?)`, `node.claimable(types?)`, `node.plans()`, `node.result(task, { delivery? })`, `node.needs(key?)`, `node.entries(filter?)`, `node.invalid()`, `node.status()`, `node.ontology()` | Views (see Data Models), as plain JSON values. `task` returns null for an unknown task. `result` returns the accepted result, or with `delivery` that delivery's result, so a judge can read it before its verdict. |
 | Follow | `node.follow({ cursor?, filter?, wait?, signal? })` | An async iterator of `{ entry, cursor }` |
-| Work | `node.work({ types, handler, concurrency? })` | A handle to stop serving |
+| Work | `node.work({ types, handler, concurrency?, leaseMs?, scanMs? })` | A handle to stop serving. Callable before the node holds a colony; serving starts once it does. |
 | Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging |
 | Stop | `node.stop()` | |
 
@@ -223,10 +223,12 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 ### Worker Runtime
 
-- Serves the registered worker types: on each Replay update, and every `scanMs` for lease lapses, it lists claimable tasks of those types from trusted members, and claims up to `concurrency`.
+- Serves the registered worker types: on each Replay update, and every `scanMs` (default 5 s) for lease lapses, it lists claimable tasks of those types from trusted members, and starts up to `concurrency` (default 4) per registration.
+- For each task it fetches its inputs' accepted results first, then claims it with the registration's lease (`leaseMs`, default 5 minutes), so a task whose inputs can't be fetched now costs no claim.
 - Runs the handler with the task, its inputs' accepted results, and the last failure or send-back reason (10.11), and an `AbortSignal`. Renews every third of the lease.
-- Aborts the handler when the task settles, another member's delivery becomes current, or a renewal fails (16.3). Delivers the result, or fails with the error.
-- Trust defaults to every member; `trust: { members: [...] }` narrows it (16.2).
+- Aborts the handler when the claim can no longer be renewed (the task settled, the claim ended, the member left or the colony ended), another member's delivery becomes current, a renewal fails (16.3), or serving or the node stops. It then releases the claim where the claim still allows it, so the attempt isn't used. Otherwise it delivers the result, or fails with the error.
+- After it fails a task, or can't fetch its inputs or claim it, it leaves the task alone for 30 s, so other workers get the first chance and a fault on one node doesn't use up a task's attempts at once.
+- Trust defaults to every member; the node option `trust: { members: [...] }` narrows it (16.2).
 
 ### Judge Runtime
 

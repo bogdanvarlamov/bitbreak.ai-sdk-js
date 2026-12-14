@@ -41,7 +41,8 @@ export const MAX_DOCUMENT_BYTES = 256 * 1024;
 export const MAX_ATTEMPTS = 100;
 export const MIN_LEASE_MS = 1000;
 export const MAX_LEASE_MS = 7 * 24 * 3600 * 1000;
-const MAX_TEXT = 4000;
+/** The longest reason or note an entry takes: a failure's or a decline's reason, a verdict's note. */
+export const MAX_TEXT = 4000;
 const MAX_NAME = 200;
 const MAX_INSTRUCTIONS_BYTES = 1024 * 1024;
 const MAX_REFS = 1000;

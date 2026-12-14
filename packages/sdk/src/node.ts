@@ -23,7 +23,7 @@ import {
   type Verdict,
 } from './entries.js';
 import { BitbreakError } from './errors.js';
-import type { HandlerResult } from './handler.js';
+import type { HandlerResult, Registration, WorkOptions } from './handler.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
@@ -67,6 +67,7 @@ import {
 } from './replay.js';
 import { fetchArtifact, type Artifact, type Result, type ResultRecord } from './results.js';
 import { PROTOCOL, SDK_VERSION } from './version.js';
+import { WorkerRuntime } from './worker.js';
 import { Writer, type Draft } from './writer.js';
 
 /** How long open() waits for the colony's nodes, unless told otherwise. */
@@ -208,13 +209,26 @@ export class BitbreakNode {
   private held: Held | null = null;
   private lifecycle: Promise<unknown> = Promise.resolve();
   private stopped = false;
+  private readonly worker: WorkerRuntime;
 
   private constructor(
     private readonly opts: ResolvedOptions,
     private readonly dataDir: DataDir,
     /** This node's member key. It signs every entry the node writes. */
     readonly key: Key,
-  ) {}
+  ) {
+    this.worker = new WorkerRuntime({
+      key,
+      logger: opts.logger,
+      trust: opts.trust,
+      claim: (task, o) => this.claim(task, o),
+      renew: (claim, o) => this.renew(claim, o),
+      release: (claim) => this.release(claim),
+      fail: (claim, reason) => this.fail(claim, reason),
+      deliver: (claim, output) => this.deliver(claim, output),
+      result: (task) => this.result(task),
+    });
+  }
 
   static async create(options: NodeOptions): Promise<BitbreakNode> {
     const opts = resolveOptions(options);
@@ -263,7 +277,7 @@ export class BitbreakNode {
         if (networkKey) secret.networkKey = networkKey;
         if (password) secret.password = password;
         this.dataDir.save(file, secret);
-        this.held = { peer, log, writer, cipher, file, secret };
+        this.hold({ peer, log, writer, cipher, file, secret });
         this.logger.info(`🟢 founded colony "${name}" at ${log.address}`);
         return this.details();
       } catch (err) {
@@ -311,7 +325,7 @@ export class BitbreakNode {
         if (d.networkKey) secret.networkKey = d.networkKey;
         if (d.password) secret.password = d.password;
         this.dataDir.save(file, secret);
-        this.held = { peer, log, writer: new Writer(log, this.key), cipher, file, secret };
+        this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
         this.logger.info(`🟢 opened colony "${file.name}" at ${log.address}`);
         return colonyView(log.state, file);
       } catch (err) {
@@ -708,10 +722,28 @@ export class BitbreakNode {
     return { text: ontologyText(), sha256: ONTOLOGY_SHA256, colony: this.held?.log.state.genesis?.ontology ?? null };
   }
 
-  /** Stop the node: its log, its network and its storage. */
+  // ---- work and verdicts the node runs on its own -----------------------------------------------
+
+  /**
+   * Serve worker types with a handler. On every update of the log, and every `scanMs` for leases
+   * that lapsed, the node claims the claimable tasks of those types that members it trusts posted,
+   * up to `concurrency` at once, and renews each claim every third of its lease while the handler
+   * runs. The handler gets the task, the accepted results of its inputs and the last failure or
+   * send-back reason; the node delivers its result, or fails the task with its error. The handler's
+   * signal aborts when the task settles, another delivery becomes current, the claim can no longer be
+   * renewed, or serving stops; the node then gives the task back where the claim still allows it.
+   * Callable before the node holds a colony. Returns a handle whose stop() ends serving.
+   */
+  work(options: WorkOptions): Registration {
+    if (this.stopped) throw new Error('the node has stopped');
+    return this.worker.add(options);
+  }
+
+  /** Stop the node: its handlers, which give back the tasks they hold, then its log, its network and its storage. */
   async stop(): Promise<void> {
     return this.serial(async () => {
       if (this.stopped) return;
+      await this.worker.stop();
       this.stopped = true;
       const h = this.held;
       this.held = null;
@@ -723,6 +755,12 @@ export class BitbreakNode {
   }
 
   // ---- internals ----------------------------------------------------------------------------------
+
+  /** Hold a colony, and start the runtimes on its log. */
+  private hold(h: Held) {
+    this.held = h;
+    this.worker.attach(h.log);
+  }
 
   /** Open the colony the data dir holds, as on a restart. Its log is on this node's storage. */
   private async reopen() {
@@ -740,7 +778,7 @@ export class BitbreakNode {
       log = await ColonyLog.open(peer, file.address, { cipher });
       await log.refresh();
       if (log.problem) throw log.problem;
-      this.held = { peer, log, writer: new Writer(log, this.key), cipher, file, secret };
+      this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
     } catch (err) {
       await log?.close();
       await stopPeer(peer);

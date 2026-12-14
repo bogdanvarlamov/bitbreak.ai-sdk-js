@@ -52,9 +52,18 @@ export type {
 } from './results.js';
 export { acceptIfChecksPass } from './handler.js';
 export { DEFAULT_LEASE_MS, LEASE_GRACE_MS } from './leases.js';
-export type { AcceptFn, AcceptVerdict, Handler, HandlerContext, HandlerResult, Task, WorkOptions } from './handler.js';
+export type {
+  AcceptFn,
+  AcceptVerdict,
+  Handler,
+  HandlerContext,
+  HandlerResult,
+  Registration,
+  Task,
+  WorkOptions,
+} from './handler.js';
 export { consoleLogger, silentLogger } from './options.js';
-export type { Logger } from './options.js';
+export type { Logger, Trust } from './options.js';
 export { normalizeDelivery, isTextType, toOutput } from './delivery.js';
 import { command } from './handlers/command.js';
 import { http } from './handlers/http.js';
