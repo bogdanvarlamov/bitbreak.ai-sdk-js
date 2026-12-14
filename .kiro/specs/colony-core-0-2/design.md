@@ -93,7 +93,9 @@ flowchart LR
 | Module | Status | Holds |
 | --- | --- | --- |
 | `network` | Reused, changed | Helia, libp2p, private networks, OrbitDB. Changes: open write access, the log name with founder and nonce, one colony per data dir. |
-| `delivery`, `blocks` | Reused | Result records, inline text or separate blocks, encryption with the password |
+| `delivery`, `blocks` | Reused | Result records, inline text or separate blocks, encrypted with the colony cipher when the colony has a password |
+| `datadir`, `errors` | New | The data dir and the colony it holds; `BitbreakError` |
+| `cipher` | New | The colony cipher, which a password encrypts entries and blocks with (see Storage and Network) |
 | `handlers/*`, `handler` | Reused | OpenAI-compatible chat, command, HTTP and mock handlers |
 | `checks` | Reused from `receipt` | The task checks: `min_chars`, `max_chars`, `contains`, `regex`, `json` |
 | `entries` | New | The envelope, the kinds and their schemas |
@@ -228,8 +230,9 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 
 ### Storage and Network
 
-- **Data dir:** the OrbitDB keystore (the member key), the libp2p key, the blockstore, the log storage, `colony.json` (address, name, founder) and `colony.secret.json` (network key and password, readable only by the operator's account). A data dir holds at most one colony (1.4).
-- **Log:** an OrbitDB `events` database named `bitbreak/0.2/<founder key>/<nonce>`, with `IPFSAccessController({ write: ['*'] })`, and with OrbitDB's encryption when the colony has a password.
+- **Data dir:** the OrbitDB keystore (the member key), the libp2p key, the blockstore, the log storage, `colony.json` (address, name, founder, whether the colony is private or has a password, and the addresses to dial) and `colony.secret.json` (network key and password). The data dir is readable only by the operator's account: mode 700 on POSIX, and on Windows an owner-only ACL that its contents inherit; `colony.secret.json` also gets its own. A data dir holds at most one colony (1.4).
+- **Log:** an OrbitDB `events` database named `bitbreak/0.2/<founder key>/<nonce>`, with `IPFSAccessController({ write: ['*'] })`, and with OrbitDB's entry encryption, using the colony cipher, when the colony has a password. The log's manifest records whether it has one, so a node opening it can refuse a missing password, or one the colony doesn't have, before it syncs anything.
+- **Password:** the colony cipher is AES-256-GCM with a key derived by scrypt from the password and the log's address, and a new random IV for every entry and block. The SDK doesn't use `@orbitdb/simple-encryption` 0.0.2, which encrypts every message with the same key and IV until it has encrypted 32000 of them; with AES-GCM that exposes the messages and lets their tags be forged.
 - **Network:** public colonies use the public IPFS network; private colonies use the network key as a libp2p private-network key, with mDNS and the bootstrap addresses from the colony details.
 
 ## Data Models
@@ -316,8 +319,9 @@ What an inviter passes to an invitee: `address`, `name`, `founder`, `bootstrap` 
 | Task checks fail on an acceptance | `checks_failed`, with the failed checks (11.2) |
 | Another member's lease is live | `claimed`, with the lease's end by the node's clock (10.4) |
 | The charter's rules don't parse | `invalid_rules`, with the parse error (7.4) |
-| The genesis names another protocol version | `unsupported_protocol`, with the version found (3.2) |
-| The password can't decrypt the log | `wrong_password` (3.3) |
+| The genesis, or the log's name, names another protocol version | `unsupported_protocol`, with the version found (3.2) |
+| The password can't decrypt the log, or the colony has a password and none was given, or has none and one was given | `wrong_password` (3.3) |
+| No reachable node has the colony's log when a node opens it | `block_not_found`, rule `colony-unreachable` |
 | The data dir holds another colony | `colony_mismatch`, naming it (1.4) |
 | No reachable node has a block | `block_not_found` after `timeoutMs`, default 15 s (14.2) |
 | A fetched block doesn't match its CID | Discarded, and the fetch goes on with other nodes (14.3) |

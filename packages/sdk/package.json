@@ -40,7 +40,6 @@
     "@libp2p/pnet": "^3.0.35",
     "@multiformats/multiaddr": "^13.0.3",
     "@orbitdb/core": "^4.0.3",
-    "@orbitdb/simple-encryption": "^0.0.2",
     "blockstore-level": "^4.0.1",
     "helia": "^7.2.0",
     "multiformats": "^14.0.8"

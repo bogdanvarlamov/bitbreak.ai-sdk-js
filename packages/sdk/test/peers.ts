@@ -1,0 +1,63 @@
+// Real peers for integration tests: Helia, libp2p and OrbitDB on loopback, with free ports and no
+// LAN discovery. Several run in one process, each with its own data dir.
+import { DataDir } from '../src/datadir.js';
+import { addressesOf, createPeer, stopPeer, type Peer } from '../src/network.js';
+import { resolveOptions, type Logger } from '../src/options.js';
+import type { Key } from '../src/index.js';
+import { tmpDir } from './colony.js';
+
+/** Collects log lines; prints them when BITBREAK_TEST_LOG=1. */
+export function testLogger(label: string): Logger & { lines: string[] } {
+  const lines: string[] = [];
+  const out = (lvl: string) => (m: string) => {
+    lines.push(m);
+    if (process.env.BITBREAK_TEST_LOG === '1') console.log(`[${label}] ${lvl} ${m}`);
+  };
+  return { lines, debug: out('debug'), info: out('info'), warn: out('warn'), error: out('error') };
+}
+
+export interface TestPeer {
+  name: string;
+  dataDir: DataDir;
+  key: Key;
+  peer: Peer;
+}
+
+export async function startPeer(
+  name: string,
+  { networkKey = null, bootstrap = [] }: { networkKey?: string | null; bootstrap?: string[] } = {},
+): Promise<TestPeer> {
+  const dataDir = DataDir.open(tmpDir(name));
+  const key = await dataDir.memberKey();
+  const { network } = resolveOptions({
+    dataDir: dataDir.path,
+    network: { mdns: false, tcpPort: 0, wsPort: 0, listenHost: '127.0.0.1' },
+  });
+  const peer = await createPeer({ dataDir, network, networkKey, bootstrap, logger: testLogger(name) });
+  return { name, dataDir, key, peer };
+}
+
+/** A peer's TCP address on loopback, for other peers to dial. */
+export function tcpAddress(p: TestPeer): string {
+  const a = addressesOf(p.peer).find((x) => x.includes('/tcp/') && !x.includes('/ws'));
+  if (!a) throw new Error(`${p.name} has no TCP address`);
+  return a;
+}
+
+export async function stopPeers(...peers: Array<TestPeer | undefined>) {
+  await Promise.all(peers.filter((p) => p !== undefined).map((p) => stopPeer(p.peer).catch(() => {})));
+}
+
+export async function until<T>(
+  fn: () => T | undefined | false | null | Promise<T | undefined | false | null>,
+  timeoutMs = 30000,
+  what = 'condition',
+): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v as T;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}

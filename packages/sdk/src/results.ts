@@ -1,6 +1,7 @@
 // Results: what a delivery stores, and how a judge or a later task reads it back. A delivery entry
 // names a result record block; the record holds short text inline, or names a separate artifact block.
 import { getBytes } from './blocks.js';
+import type { Cipher } from './cipher.js';
 import { isTextType } from './delivery.js';
 import type { Hash, Key } from './entries.js';
 
@@ -75,7 +76,7 @@ export interface Artifact {
 export async function fetchArtifact(
   ipfs: any,
   record: ResultRecord,
-  { password, timeoutMs }: { password?: string; timeoutMs?: number } = {},
+  { cipher, timeoutMs }: { cipher?: Cipher | null; timeoutMs?: number } = {},
 ): Promise<Artifact> {
   const delivery = record.delivery;
   const contentType = delivery?.content_type || record.content_type || 'text/plain';
@@ -89,7 +90,7 @@ export async function fetchArtifact(
   if (!delivery.artifact_cid)
     return { ok: false, text: null, bytes: empty, contentType, error: 'the result names no artifact block' };
   try {
-    const bytes = await getBytes(ipfs, delivery.artifact_cid, { password, timeoutMs });
+    const bytes = await getBytes(ipfs, delivery.artifact_cid, { cipher, timeoutMs });
     return { ok: true, bytes, text: isTextType(contentType) ? new TextDecoder().decode(bytes) : null, contentType };
   } catch (err: any) {
     return {
