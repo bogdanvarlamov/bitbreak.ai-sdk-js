@@ -139,7 +139,8 @@ function checkRefs(kind: string, refs: Record<string, unknown>): string | null {
     }
     return null;
   }
-  for (const name of Object.keys(refs)) if (!spec[name]) return `schema:unexpected-ref:${name}`;
+  // Only the kind's own reference names: `constructor` and the like are no reference of any kind.
+  for (const name of Object.keys(refs)) if (!Object.hasOwn(spec, name)) return `schema:unexpected-ref:${name}`;
   for (const [name, s] of Object.entries(spec)) {
     const v = refs[name];
     if (v === undefined) {

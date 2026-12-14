@@ -17,7 +17,15 @@ import {
   type RawEntry,
   type Verdict,
 } from './entries.js';
-import { defaultRules, documentRule, parseRules, recordWriters, type MemberSet, type Rules } from './rules.js';
+import {
+  defaultRules,
+  documentRule,
+  parseRules,
+  recordWriters,
+  roleHolders,
+  type MemberSet,
+  type Rules,
+} from './rules.js';
 
 export type ColonyStateName = 'founding' | 'active' | 'closed' | 'abandoned';
 export type TaskStateName = 'queued' | 'claimed' | 'delivered' | 'failed' | 'accepted' | 'rejected' | 'withdrawn';
@@ -292,7 +300,7 @@ function activeMembers(st: ColonyState): Key[] {
 export function resolveSet(st: ColonyState, set: MemberSet, rules: Rules): Key[] {
   if (set === 'members') return activeMembers(st);
   if (set === 'founders') return [...st.members.values()].filter((m) => m.active && m.founding).map((m) => m.key);
-  if ('role' in set) return (rules.roles[set.role] ?? []).filter((k) => isActiveMember(st, k));
+  if ('role' in set) return (roleHolders(rules, set.role) ?? []).filter((k) => isActiveMember(st, k));
   return set.keys.filter((k) => isActiveMember(st, k));
 }
 
@@ -304,7 +312,7 @@ export function rulesUnder(st: ColonyState, under: Hash | null): Rules {
 
 /** Whether `key` is `addressee`: the key itself, or a holder of the role under `rules`. */
 export function matchesAddressee(st: ColonyState, key: Key, addressee: string, rules: Rules): boolean {
-  if (isRole(addressee)) return (rules.roles[addressee.slice(5)] ?? []).includes(key) && isActiveMember(st, key);
+  if (isRole(addressee)) return (roleHolders(rules, addressee.slice(5)) ?? []).includes(key) && isActiveMember(st, key);
   return addressee === key;
 }
 
@@ -410,7 +418,8 @@ export const planKey = (poster: Key, name: string) => `${poster}\n${name}`;
 function checkAddressee(st: ColonyState, a: string | undefined, what: string): Violation | null {
   if (a === undefined) return null;
   if (isRole(a)) {
-    if (!st.rules.roles[a.slice(5)]) return badRef('unknown-role', `${what} names a role the charter doesn't define`);
+    if (!roleHolders(st.rules, a.slice(5)))
+      return badRef('unknown-role', `${what} names a role the charter doesn't define`);
     return null;
   }
   if (!isActiveMember(st, a)) return badRef('unknown-member', `${what} names a key that isn't a member`);

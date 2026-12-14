@@ -43,14 +43,25 @@ export function defaultRules(): Rules {
   };
 }
 
+/**
+ * `o[name]` when `o` holds it itself. Charters and entries name roles and kinds freely, so a name
+ * that every object inherits, such as `constructor`, must not find what the object inherits.
+ */
+const own = <T>(o: Record<string, T>, name: string): T | undefined => (Object.hasOwn(o, name) ? o[name] : undefined);
+
+/** A role's holders, or undefined when the rules don't define the role. */
+export function roleHolders(rules: Rules, role: string): Key[] | undefined {
+  return own(rules.roles, role);
+}
+
 /** The rules for a document kind. A kind the charter doesn't list uses the charter's signers. */
 export function documentRule(rules: Rules, kind: string): DocumentRule {
-  return rules.documents[kind] ?? { propose: 'members', sign: rules.documents.charter.sign };
+  return own(rules.documents, kind) ?? { propose: 'members', sign: rules.documents.charter.sign };
 }
 
 /** Who may write a record kind. */
 export function recordWriters(rules: Rules, kind: string): MemberSet {
-  return rules.records[kind] ?? 'members';
+  return own(rules.records, kind) ?? 'members';
 }
 
 export type ParsedRules = { ok: true; rules: Rules; found: boolean } | { ok: false; error: string };

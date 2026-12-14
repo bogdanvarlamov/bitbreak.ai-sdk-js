@@ -13,6 +13,7 @@ import {
   ontologyHash,
   ontologyText,
   parseRules,
+  roleHolders,
   runChecks,
   validateChecksSpec,
   versionLine,
@@ -61,6 +62,12 @@ describe('entries', () => {
       }),
       'schema:unexpected-ref:extra',
     );
+    for (const name of ['constructor', 'toString'])
+      assert.equal(
+        rule({ ...base, kind: 'task.claim', refs: { task: 'hash000001', [name]: 'x' }, body: { lease_ms: 60000 } }),
+        `schema:unexpected-ref:${name}`,
+        'a name every object inherits is no reference of the kind',
+      );
   });
 
   test('a task post needs its charter version, a label and attempts', () => {
@@ -104,6 +111,24 @@ describe('charter rules', () => {
     assert.deepEqual(r.rules.documents.closure.sign, { of: 'founders', need: 'all' });
     assert.deepEqual(documentRule(r.rules, 'playbook').sign, { of: 'members', need: 2 });
     assert.equal(r.rules.invite, 'founders');
+  });
+
+  test('names that every object inherits, such as constructor, are ordinary role and kind names', () => {
+    const defaults = defaultRules();
+    assert.equal(roleHolders(defaults, 'constructor'), undefined);
+    assert.deepEqual(documentRule(defaults, 'constructor'), {
+      propose: 'members',
+      sign: { of: 'founders', need: 'all' },
+    });
+    const r = parseRules(
+      rulesCharter({ roles: { constructor: [K[1]] }, documents: { constructor: { propose: 'founders' } } }),
+    );
+    assert.ok(r.ok);
+    assert.deepEqual(roleHolders(r.rules, 'constructor'), [K[1]]);
+    assert.deepEqual(documentRule(r.rules, 'constructor'), {
+      propose: 'founders',
+      sign: { of: 'founders', need: 'all' },
+    });
   });
 
   test('unknown fields, bad sets and bad JSON are refused', () => {

@@ -438,6 +438,43 @@ describe('plans', () => {
   });
 });
 
+describe('names that every object inherits', () => {
+  test('a role named constructor exists only when the charter defines it', () => {
+    const c = new TestColony();
+    c.found([A]);
+    const to = c.post(F, 'to', { to: 'role:constructor' });
+    const judge = c.post(F, 'judge', { judge: 'role:constructor' });
+    assert.equal(lastRule(c.state(), to), 'unknown-role');
+    assert.equal(lastRule(c.state(), judge), 'unknown-role');
+
+    const d = new TestColony();
+    d.found([A], rulesCharter({ roles: { constructor: [A] } }));
+    const t = d.post(F, 'build', { to: 'role:constructor' });
+    const byF = d.claim(F, t);
+    const byA = d.claim(A, t);
+    const st = d.state();
+    assert.equal(lastRule(st, byF), 'not-addressee');
+    assert.equal(lastRule(st, byA), null);
+  });
+
+  test("a set naming a role the charter doesn't define holds nobody, whatever the role's name", () => {
+    const c = new TestColony();
+    c.found([A], rulesCharter({ documents: { playbook: { propose: { role: 'constructor' } } } }));
+    const p = c.propose(A, 'playbook', '# Playbook\n');
+    assert.equal(lastRule(c.state(), p), 'not-allowed');
+  });
+
+  test('a document kind named constructor follows the defaults', () => {
+    const c = new TestColony();
+    c.found([A]);
+    const v = c.propose(A, 'constructor', '# Constructor\n');
+    c.sign(F, v);
+    assert.equal(c.state().versions.get(v)!.state, 'proposed', "it needs the charter's signers");
+    c.sign(A, v);
+    assert.equal(c.state().versions.get(v)!.state, 'in-force');
+  });
+});
+
 describe('records', () => {
   test('members write colony records; the charter can limit who writes a kind', () => {
     const c = new TestColony();
