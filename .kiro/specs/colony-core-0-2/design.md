@@ -40,6 +40,8 @@ The requirements in [requirements.md](requirements.md), which follow `bitbreak-c
 | Lease lapse is judged by each node from the claimant's last claim or renewal | There is no trusted clock, and Replay stays clock-free (4.1, 10.4) |
 | Verdicts are given by hand unless an acceptance function is registered | The judge decides (Requirement 11, 16.4). `acceptIfChecksPass` gives 0.1's automatic behavior on request. |
 | The protocol version is the minor version line, `bitbreak/0.2` | The SDK, daemon and MCP server share the 0.2 line, so one number says what works together (Requirement 19) |
+| Nodes announce their addresses on the colony's own pubsub topic | Colony details name only the inviter's node and the nodes it knows, and a judge fetches results from the worker's node, so a member must reach members it wasn't introduced to, also without mDNS. Addresses change, so they stay out of the log (3.5). |
+| The named filters `addressed-to-me` and `verdicts-i-owe` follow Needs You | An item can start to need a member long after its entry was written: after a join, a new charter or a send-back. Returning items as they enter Needs You keeps the feed and `needs()` in agreement (15.4, 15.5). |
 
 ## Architecture
 
@@ -92,7 +94,7 @@ flowchart LR
 
 | Module | Status | Holds |
 | --- | --- | --- |
-| `network` | Reused, changed | Helia, libp2p, private networks, OrbitDB. Changes: open write access, the log name with founder and nonce, one colony per data dir. |
+| `network` | Reused, changed | Helia, libp2p, private networks, OrbitDB. Changes: open write access, the log name with founder and nonce, one colony per data dir, and address announcements on the colony's topic. |
 | `delivery`, `blocks` | Reused | Result records, inline text or separate blocks, encrypted with the colony cipher when the colony has a password |
 | `datadir`, `errors` | New | The data dir and the colony it holds; `BitbreakError` |
 | `details` | New | Colony details, written and read as one string |
@@ -211,13 +213,15 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 - Views are computed from Replay's state. The only clock-based judgment is lease lapse: a claim has lapsed when its claimant's last claim or renewal time plus the lease length, plus a grace of 30 seconds, is before the node's clock. Claimable lists and Needs You use it; Replay doesn't.
 - `needs(key)`: tasks addressed to the key or to a role it holds that it may claim; current deliveries whose judge is the key, a role it holds, or the key as poster; versions where the key is a required signer without a decision; for an invited key, its invitation.
 - Where a view says what a member may do (claimable tasks, Needs You), it asks Replay's guard for that entry, so views and Replay never disagree.
-- Filters match an entry's kind, signer, addressee, worker type (of the task the entry belongs to) and references. Named filters: `laws` (genesis, documents, membership), `work` (tasks and records), `addressed-to-me` (entries addressed to the member or a role it holds, and its invitations), `verdicts-i-owe` (current deliveries it may judge now).
+- Filters match an entry's kind, signer, addressee, worker type (of the task the entry belongs to) and references. Named filters: `laws` (genesis, documents, membership) and `work` (tasks and records) select entries by kind. `addressed-to-me` and `verdicts-i-owe` select what is in the member's Needs You now, by each item's entry: `addressed-to-me` the posts of the tasks it may claim that are addressed to it or a role it holds, the proposals of the versions waiting for its signature, and its invitation; `verdicts-i-owe` the current deliveries waiting for its verdict (15.5). Records aren't in Needs You: a `to` filter selects the records addressed to a member or a role.
 
 ### Follow
 
-- A cursor names what the caller has been given, encoded as an opaque string: the log heads of the entries the feed gave it, and the deliveries the feed passed over that may still come to be owed (see below). Every item carries the cursor to resume from after it.
+- A cursor names what the caller has been given, encoded as an opaque string: the log heads of the entries the feed gave it, and, for the two Needs You filters, the items it gave that are still open (see below). Every item carries the cursor to resume from after it.
 - `follow` returns, in log order, the valid entries that aren't in the causal past of the cursor's heads, matching the filter, then waits for new ones. The cursor names what the caller saw rather than a place in the log's order, so an entry that arrives late is still returned, even when it sorts before entries the caller has seen (15.4).
-- The feed judges whether an entry matches the filter when it passes the entry, that is, when the cursor's heads come to reach it. `verdicts-i-owe` is the exception, because its matches change as work goes on: a delivery is owed only once the deliveries before it on its task are sent back. So the cursor also holds the deliveries the feed passed over that the member judges and that have no verdict on an unsettled task. The feed returns each of them once it is owed, and drops those that get a verdict or whose task settles (15.4, 15.5). An entry that `addressed-to-me` comes to match after the feed passed it is not returned: one addressed to a role that names the member before the member joins, or a record addressed to a role that a later charter gives the member.
+- With `addressed-to-me` or `verdicts-i-owe`, the feed follows the member's Needs You instead (15.4, 15.5). On every pass it computes Needs You, and returns, in log order, the entry of each item in it that the cursor doesn't hold: a task's post, a version's proposal, the invitation, or a delivery. So it also returns items that start to need the member after their entries were written: after the member joins, after a new charter makes it a required signer, when a task's inputs are accepted or another member's lease lapses, and when a delivery becomes current.
+- The cursor holds the items the feed returned while they stay open: tasks not settled, versions not decided, invitations not used, deliveries without a verdict. A task's item also counts the task's claims that ended, so a task that comes back into Needs You after a failure, a release or a send-back is returned again, and the member's own claim and renewals don't return it again. A task keeps the role holders of the charter version it names (9.4), so a new charter changes who must sign undecided versions, not who may claim or judge earlier tasks.
+- The feed passes again after every replay, and when the next lease that keeps a task out of the member's Needs You lapses.
 - `wait: false` ends the feed once the caller has every matching entry, for callers that poll; an `AbortSignal` ends a waiting feed, and so does stopping the node.
 - An entry delivered by the feed can later become invalid when a late entry changes what came before it. Callers that need certainty read the views.
 
@@ -244,6 +248,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 - **Log:** an OrbitDB `events` database named `bitbreak/0.2/<founder key>/<nonce>`, with `IPFSAccessController({ write: ['*'] })`, and with OrbitDB's entry encryption, using the colony cipher, when the colony has a password. The log's manifest records whether it has one, so a node opening it can refuse a missing password, or one the colony doesn't have, before it syncs anything.
 - **Password:** the colony cipher is AES-256-GCM with a key derived by scrypt from the password and the log's address, and a new random IV for every entry and block. The SDK doesn't use `@orbitdb/simple-encryption` 0.0.2, which encrypts every message with the same key and IV until it has encrypted 32000 of them; with AES-GCM that exposes the messages and lets their tags be forged.
 - **Network:** public colonies use the public IPFS network; private colonies use the network key as a libp2p private-network key, with mDNS and the bootstrap addresses from the colony details.
+- **Finding the colony's nodes:** every node subscribes to the colony's own pubsub topic, `bitbreak/0.2/nodes` followed by the log's address, and announces its listen addresses there: when it opens the log, soon after another node joins the topic, and every 15 s. Gossipsub relays each announcement through the nodes on the topic, so a node connected to any of the colony's nodes learns of all of them, and dials those it isn't connected to, at the addresses each signed announcement gives for its own sender. This needs no mDNS, and addresses never enter the log (3.5). Public colonies also find each other through a provider record in the DHT.
 
 ## Data Models
 
@@ -344,6 +349,7 @@ What an inviter passes to an invitee: `protocol`, `address`, `name`, `founder`, 
 
 - **Authority:** every node checks every entry on replay, so a modified node can't act beyond its signer's rights. OrbitDB verifies each entry's signature and identity before Replay sees it.
 - **Open write access:** any node on the colony's network can append. In a private colony that means only nodes with the network key. In a public colony a stranger can append entries that replay ignores, but that every node still stores. 0.2.0 recommends private colonies; an access controller that checks an invitation chain is later work.
+- **Announcements:** a node's addresses reach the nodes on the colony's topic, which in a private colony are only nodes with the network key. A node dials only the addresses an announcement gives for the peer that signed it, and no peer more often than once per announcement interval.
 - **Secrets:** the member key, the network key and the password stay in the data dir, readable only by the operator's account, and never enter the log or a block (2.6).
 - **Untrusted content:** task text, data and inputs reach handlers as they were written. Handlers with tools must treat them as data from another member.
 - **Clocks:** writers choose their entries' `ts`. Replay never reads it, and lease lapse is a local judgment with a grace period.
@@ -352,7 +358,7 @@ What an inviter passes to an invitee: `protocol`, `address`, `name`, `founder`, 
 
 - **Unit tests** for Replay with synthetic entries: one suite per kind, covering each guard's valid and invalid cases and each transition.
 - **Property-based tests** with `fast-check` for the properties below, at least 100 runs each, over generated logs that mix valid and invalid entries.
-- **Integration tests** with real nodes in one process on a loopback private network: the founding-to-closure scenario on three nodes (18.1), the worker and judge runtimes, follow with late entries, and blocks.
+- **Integration tests** with real nodes in one process on a loopback private network: the founding-to-closure scenario on three nodes (18.1), the worker and judge runtimes, follow with late entries, blocks, and four nodes without mDNS that find each other through the colony's topic (3.5).
 - **Adversarial tests** with a helper that appends raw entries through OrbitDB, skipping the Writer, to show that every kind of unauthorized entry changes no node's state (18.2).
 
 ## Correctness Properties

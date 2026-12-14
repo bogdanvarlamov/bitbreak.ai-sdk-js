@@ -103,6 +103,7 @@ The daemon and the MCP server are built on this SDK and have their own specs in 
 3.2 IF the genesis names a protocol version the SDK does not implement, THEN THE Node SHALL refuse to open the colony and report the version it found.
 3.3 IF a node can't read the log because its password is wrong, THEN THE Node SHALL report that, instead of showing an empty colony.
 3.4 THE Node SHALL report how many of the colony's nodes it is connected to and when it last received new entries.
+3.5 THE Node SHALL announce its addresses on the colony's own pubsub topic, and SHALL dial the nodes it learns of there that it isn't connected to, so that a node connected to any of the colony's nodes reaches the others without LAN discovery. THE Node SHALL NOT write addresses into the log.
 
 ### Requirement 4: Replay
 
@@ -268,8 +269,8 @@ The daemon and the MCP server are built on this SDK and have their own specs in 
 15.1 THE Node SHALL report the colony's state: its name, its colony state, the charter in force with its rules, the other documents in force, its members and founding members, and its roles with their holders.
 15.2 THE Node SHALL report each task's state, contract, claims, deliveries and verdicts; the tasks claimable for given worker types; each plan's progress; and the accepted results.
 15.3 THE Node SHALL report what needs a given member.
-15.4 THE Node SHALL let a caller follow new entries from a point it received earlier, and SHALL deliver every valid entry the caller hasn't seen, including entries that arrive late and belong earlier in the log's order.
-15.5 THE Node SHALL let a caller filter entries by kind, signer, addressee, worker type and reference, and SHALL offer named filters for laws (documents and membership), work (tasks and records), entries addressed to me, and verdicts I owe.
+15.4 THE Node SHALL let a caller follow new entries from a point it received earlier, and SHALL deliver every valid entry the caller hasn't seen, including entries that arrive late and belong earlier in the log's order. WITH the named filters for entries addressed to me and verdicts I owe, THE Node SHALL instead deliver each item when it newly appears in what needs the member since that point, including items that start to need the member later: after it joins, after a new charter gives it a role, or when a delivery becomes current.
+15.5 THE Node SHALL let a caller filter entries by kind, signer, addressee, worker type and reference, and SHALL offer named filters for laws (documents and membership), work (tasks and records), entries addressed to me, and verdicts I owe. The last two SHALL select what needs the member (15.3): entries addressed to me are the tasks it can claim that are addressed to it or a role it holds, the versions waiting for its signature, and its invitation; verdicts I owe are the deliveries waiting for its verdict.
 15.6 THE Node's reports SHALL show only valid entries, except the list of invalid entries.
 
 ### Requirement 16: Work and verdicts a node runs on its own
