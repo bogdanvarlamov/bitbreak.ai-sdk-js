@@ -180,7 +180,7 @@ Every method that writes returns the new entry's hash, or throws a `BitbreakErro
 | Judge automatically | `node.judgeWith({ types?, accept })` | A handle to stop judging |
 | Stop | `node.stop()` | |
 
-`task` in `node.post` holds: `label`, `worker_type` or `to`, `instructions`, `data`, `inputs` (task ids), `checks`, `attempts` (default 3), `judge` (a key or `role:<name>`), and optionally `plan` and `replaces`. The node fills in `under`.
+`task` in `node.post` holds: `label`, `worker_type` or `to`, `instructions`, `data`, `inputs`, `checks`, `attempts` (default 3), `judge` (a key or `role:<name>`), and optionally `plan` and `replaces`. The node fills in `under`. Methods that take a task accept its id or `<poster key>/<label>` (9.2), and an input can also be a label of the poster's own tasks. A claim's lease defaults to 5 minutes, and a renewal keeps the lease length unless given one: `node.renew(claim, { leaseMs? })`. `node.judge` also takes `timeoutMs` for fetching the result, and `node.withdraw(task, reason?)` an optional reason.
 
 ### Writer
 

@@ -6,15 +6,22 @@ import { buildEnvelope, type Hash, type Key } from './entries.js';
 import {
   check,
   isActiveMember,
+  labelKey,
   requiredSigners,
+  type ClaimInfo,
   type ColonyState,
   type ColonyStateName,
+  type DeliveryInfo,
   type InvitationInfo,
   type MemberInfo,
+  type TaskInfo,
   type VersionInfo,
   type VersionStateName,
 } from './replay.js';
 import type { Rules } from './rules.js';
+
+/** A task: its id (the hash of its post), `<poster key>/<label>`, or its poster and label. */
+export type TaskRef = Hash | { poster: Key; label: string };
 
 /** What a node records about the colony it holds, beyond its log: see ColonyFile. */
 export interface ColonyMeta {
@@ -149,6 +156,35 @@ export function colonyView(st: ColonyState, meta: ColonyMeta): ColonyView {
     invitations: [...st.invitations.values()].map((i) => ({ ...i })),
     closure: st.closure ? { ...st.closure } : null,
   };
+}
+
+/** Find a task by its id, or by its poster and label. A key holds no `/`, so `<poster>/<label>` splits at the first one. */
+export function findTask(st: ColonyState, ref: TaskRef): TaskInfo | undefined {
+  if (typeof ref === 'object' && ref !== null) return byLabel(st, ref.poster, ref.label);
+  if (typeof ref !== 'string') return undefined;
+  const t = st.tasks.get(ref);
+  if (t) return t;
+  const slash = ref.indexOf('/');
+  return slash > 0 ? byLabel(st, ref.slice(0, slash), ref.slice(slash + 1)) : undefined;
+}
+
+function byLabel(st: ColonyState, poster: Key, label: string): TaskInfo | undefined {
+  const id = st.labels.get(labelKey(poster, label));
+  return id ? st.tasks.get(id) : undefined;
+}
+
+/** A claim and its task, by the claim's id. */
+export function claimOf(st: ColonyState, id: Hash): { t: TaskInfo; c: ClaimInfo } | undefined {
+  const t = st.tasks.get(st.claims.get(id) as Hash);
+  const c = t?.claims.find((x) => x.id === id);
+  return t && c ? { t, c } : undefined;
+}
+
+/** A delivery and its task, by the delivery's id. */
+export function deliveryOf(st: ColonyState, id: Hash): { t: TaskInfo; d: DeliveryInfo } | undefined {
+  const t = st.tasks.get(st.deliveries.get(id) as Hash);
+  const d = t?.deliveries.find((x) => x.id === id);
+  return t && d ? { t, d } : undefined;
 }
 
 /** The references a join with this invitation names: the charter in force, once the colony is active. */

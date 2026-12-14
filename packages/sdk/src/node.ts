@@ -4,22 +4,63 @@
 // exists, so the operator can give it to an inviter. Its networking starts with a colony: a private
 // colony's network key decides which nodes it can reach at all.
 import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { getBytes, getRecord, pin, putBytes, putRecord } from './blocks.js';
+import { runChecks, type Check, type CheckInput, type ChecksSpec } from './checks.js';
 import { ColonyCipher } from './cipher.js';
 import { DataDir, type ColonyFile, type ColonySecret } from './datadir.js';
+import { deliver as storeOutput, toOutput } from './delivery.js';
 import { formatColonyDetails, parseColonyDetails, type ColonyDetails } from './details.js';
-import { SchemaError, buildEnvelope, sha256Hex, type Hash, type Key } from './entries.js';
+import {
+  PLAN_CLOSED,
+  SchemaError,
+  buildEnvelope,
+  isRecordKind,
+  sha256Hex,
+  type Hash,
+  type Key,
+  type Verdict,
+} from './entries.js';
 import { BitbreakError } from './errors.js';
+import type { HandlerResult } from './handler.js';
+import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
 import { ONTOLOGY_SHA256 } from './ontology.js';
 import { resolveOptions, type Logger, type NodeOptions, type ResolvedOptions } from './options.js';
-import { colonyView, joinRefs, usableInvitation, type ColonyView } from './reader.js';
-import { isActiveMember, type ColonyState, type VersionInfo } from './replay.js';
+import {
+  claimOf,
+  colonyView,
+  deliveryOf,
+  findTask,
+  joinRefs,
+  usableInvitation,
+  type ColonyView,
+  type TaskRef,
+} from './reader.js';
+import {
+  isActiveMember,
+  labelKey,
+  planKey,
+  type ClaimInfo,
+  type ColonyState,
+  type DeliveryInfo,
+  type TaskInfo,
+  type VersionInfo,
+} from './replay.js';
+import { fetchArtifact, type Artifact, type ResultRecord } from './results.js';
 import { PROTOCOL } from './version.js';
 import { Writer, type Draft } from './writer.js';
 
 /** How long open() waits for the colony's nodes, unless told otherwise. */
 const OPEN_TIMEOUT_MS = 30_000;
+/** How long fetching a block waits for the colony's nodes, unless told otherwise (14.2). */
+const BLOCK_TIMEOUT_MS = 15_000;
+/** Text results up to this size are stored inside the result record. */
+const INLINE_MAX_BYTES = 32 * 1024;
+const DEFAULT_ATTEMPTS = 3;
+/** The longest check name a verdict's schema takes. */
+const MAX_CHECK_NAME = 200;
 
 export interface FoundOptions {
   name: string;
@@ -32,6 +73,51 @@ export interface FoundOptions {
 export interface OpenOptions {
   /** How long to wait for the colony's nodes to send its log. Defaults to 30000. */
   timeoutMs?: number;
+}
+
+/** A task to post. The node adds the charter in force, which the task runs under. */
+export interface TaskSpec {
+  /** Unique among the poster's tasks. */
+  label: string;
+  /** The kind of worker that does it. A task with neither a worker type nor an addressee is `generic`. */
+  worker_type?: string;
+  /** A member key or `role:<name>`: who may claim it. */
+  to?: string;
+  instructions: string;
+  data?: unknown;
+  /**
+   * Tasks whose accepted results the worker receives: task ids, `<poster key>/<label>`, or labels of
+   * this member's tasks; in postPlan, also labels of the call's other tasks.
+   */
+  inputs?: string[];
+  checks?: ChecksSpec;
+  /** How many claims it allows. Defaults to 3. */
+  attempts?: number;
+  /** A member key or `role:<name>`. Defaults to the poster. */
+  judge?: string;
+  plan?: string;
+  /** One of this member's stuck tasks that this task replaces. */
+  replaces?: TaskRef;
+}
+
+export interface JudgeOptions {
+  verdict: Verdict;
+  note?: string;
+  /** How long to wait for the result's blocks. Defaults to 15000. */
+  timeoutMs?: number;
+}
+
+export interface RecordOptions {
+  /** A member key or `role:<name>`. */
+  to?: string;
+  /** Earlier entries the record names, one or many under each name. */
+  refs?: Record<string, Hash | Hash[]>;
+}
+
+/** What postPlan posted: each label's task id. */
+export interface PostedPlan {
+  plan: string;
+  tasks: Record<string, Hash>;
 }
 
 export interface ProposeOptions {
@@ -249,6 +335,198 @@ export class BitbreakNode {
     }));
   }
 
+  // ---- tasks ----------------------------------------------------------------------------------------
+
+  /** Post a task. Returns its id. The node names the charter in force, which the task runs under. */
+  async post(task: TaskSpec): Promise<Hash> {
+    return this.writer().write((st) => this.postDraft(st, task));
+  }
+
+  /** Claim a task under a lease, which uses one of its attempts. Returns the claim's id. */
+  async claim(task: TaskRef, { leaseMs = DEFAULT_LEASE_MS }: { leaseMs?: number } = {}): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.claim',
+      refs: { task: taskOf(st, task).id },
+      body: { lease_ms: leaseMs },
+    }));
+  }
+
+  /** Renew a claim's lease, by default for as long as it was last renewed. */
+  async renew(claim: Hash, { leaseMs }: { leaseMs?: number } = {}): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.renew',
+      refs: { claim },
+      body: { lease_ms: leaseMs ?? claimInfo(st, claim).c.lastRenewal.leaseMs },
+    }));
+  }
+
+  /** Give a claimed task back without using the attempt. */
+  async release(claim: Hash): Promise<Hash> {
+    return this.writer().write({ kind: 'task.release', refs: { claim } });
+  }
+
+  /** Give up a claimed task with a reason, which uses the attempt. */
+  async fail(claim: Hash, reason: string): Promise<Hash> {
+    return this.writer().write({ kind: 'task.fail', refs: { claim }, body: { reason } });
+  }
+
+  /**
+   * Deliver a result on a claim. The node stores the result first, as a result record that holds
+   * short text inline or names a separate block, and keeps it; then it appends the delivery, which
+   * names the record. Returns the delivery's id.
+   */
+  async deliver(claim: Hash, output: string | Uint8Array | HandlerResult): Promise<Hash> {
+    const h = this.need();
+    const r: HandlerResult = typeof output === 'string' || output instanceof Uint8Array ? { output } : output;
+    if (typeof r?.output !== 'string' && !(r?.output instanceof Uint8Array))
+      throw new BitbreakError('bad_request', 'a delivery needs its output, as text or bytes', {
+        rule: 'schema:output',
+      });
+    const out = toOutput(r.output, r.contentType);
+    const draft = (result: string): Draft => ({
+      kind: 'task.deliver',
+      refs: { claim },
+      body: { result, content_type: out.contentType, bytes: out.bytes.length },
+    });
+    // Refuse before storing anything when this member can't deliver on the claim.
+    const { t } = claimInfo(await h.writer.check(draft('pending')), claim);
+    const stored = await storeOutput({ label: t.label }, out, {
+      ipfs: h.peer.ipfs,
+      cipher: h.cipher,
+      inlineMaxBytes: INLINE_MAX_BYTES,
+      outputDir: path.join(this.dataDir.path, 'output'),
+      warn: (m) => this.logger.warn(`⚠️  ${m}`),
+    });
+    const record: ResultRecord = {
+      task: t.id,
+      label: t.label,
+      worker: this.key,
+      worker_type: t.workerType,
+      ...(stored.method === 'inline' && out.text !== null ? { output: out.text } : {}),
+      content_type: out.contentType,
+      delivery: stored,
+      model: r.model,
+      finish_reason: r.finishReason,
+      usage: r.usage,
+      meta: r.meta,
+      completed_at: Date.now(),
+    };
+    const cid = await putRecord(h.peer.ipfs, record, { cipher: h.cipher });
+    await this.keep([cid]);
+    return h.writer.write(draft(cid));
+  }
+
+  /**
+   * Give the verdict on a delivery: `accept`, `send-back` or `reject`, with an optional note. The
+   * node fetches the result, runs the task's checks on it and records their results in the
+   * verdict, and refuses to accept a delivery that fails them. It keeps the blocks it accepts.
+   */
+  async judge(delivery: Hash, { verdict, note, timeoutMs = BLOCK_TIMEOUT_MS }: JudgeOptions): Promise<Hash> {
+    const h = this.need();
+    const draft = (checks: Check[]): Draft => ({
+      kind: 'task.judge',
+      refs: { delivery },
+      body: { verdict, checks, note },
+    });
+    // Refuse before fetching anything when this member can't judge the delivery.
+    const { t, d } = deliveryInfo(await h.writer.check(draft([])), delivery);
+    const loaded = await this.loadResult(d, timeoutMs);
+    // A verdict names each check in at most 200 characters, so a long `contains` or `regex` is cut.
+    const checks = runChecks(loaded.input, t.checks).map((c) =>
+      c.name.length > MAX_CHECK_NAME ? { ...c, name: c.name.slice(0, MAX_CHECK_NAME) } : c,
+    );
+    const hash = await h.writer.write(draft(checks));
+    if (verdict === 'accept') await this.keep([d.result, loaded.record?.delivery?.artifact_cid]);
+    return hash;
+  }
+
+  /** Take back a task this member posted, before it is settled. */
+  async withdraw(task: TaskRef, reason?: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.withdraw',
+      refs: { task: taskOf(st, task).id },
+      body: { reason },
+    }));
+  }
+
+  // ---- plans ----------------------------------------------------------------------------------------
+
+  /**
+   * Post tasks under a plan name. Tasks may name each other as inputs by label; the node posts them
+   * in dependency order, after checking all of them, so a mistake in one posts none. Returns each
+   * label's task id.
+   */
+  async postPlan({ name, tasks }: { name: string; tasks: TaskSpec[] }): Promise<PostedPlan> {
+    const h = this.need();
+    const order = planOrder(tasks);
+    const st = await h.log.refresh();
+    if (st.plans.get(planKey(this.key, name))?.closed)
+      throw new BitbreakError('wrong_state', `the plan "${name}" is closed`, { rule: 'plan-closed' });
+    const pending = new Map(order.map((t, i) => [t.label, `planTaskToPost${i}`]));
+    for (const spec of order) {
+      schemaCheck(this.postDraft(st, { ...spec, plan: name }, pending));
+      if (st.labels.has(labelKey(this.key, spec.label)))
+        throw new BitbreakError('wrong_state', `this member already has a task labeled "${spec.label}"`, {
+          rule: 'label-taken',
+        });
+    }
+    const posted = new Map<string, Hash>();
+    for (const spec of order) {
+      posted.set(spec.label, await h.writer.write((s) => this.postDraft(s, { ...spec, plan: name }, posted)));
+    }
+    return { plan: name, tasks: Object.fromEntries(posted) };
+  }
+
+  /** Add a task to one of this member's open plans. Its inputs may name the plan's tasks by label. */
+  async addToPlan(name: string, task: TaskSpec): Promise<Hash> {
+    return this.writer().write((st) => {
+      if (!st.plans.has(planKey(this.key, name)))
+        throw new BitbreakError('invalid_reference', `this member has no plan named "${name}"`, {
+          rule: 'unknown-plan',
+        });
+      return this.postDraft(st, { ...task, plan: name });
+    });
+  }
+
+  /** Close one of this member's plans with a plan-closed record that names its tasks. */
+  async closePlan(name: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: PLAN_CLOSED,
+      refs: { tasks: st.plans.get(planKey(this.key, name))?.tasks ?? [] },
+      body: { plan: name },
+    }));
+  }
+
+  // ---- records and blocks ---------------------------------------------------------------------------
+
+  /** Write a record of a colony kind, `rec:<namespace>/<name>`, optionally addressed and naming earlier entries. */
+  async record(kind: string, content: Record<string, unknown>, { to, refs }: RecordOptions = {}): Promise<Hash> {
+    if (typeof kind !== 'string' || !isRecordKind(kind))
+      throw new BitbreakError('bad_request', `"${kind}" is not a record kind: name it rec:<namespace>/<name>`, {
+        rule: 'schema:unknown-kind',
+      });
+    return this.writer().write({ kind, refs: refs ?? {}, to, body: content });
+  }
+
+  /** Store bytes as a block, encrypted when the colony has a password, and keep it. Returns its CID. */
+  async putBlock(bytes: Uint8Array | string): Promise<string> {
+    const h = this.need();
+    if (typeof bytes !== 'string' && !(bytes instanceof Uint8Array))
+      throw new BitbreakError('bad_request', 'a block holds bytes or text', { rule: 'schema:block' });
+    const cid = await putBytes(h.peer.ipfs, bytes, { cipher: h.cipher });
+    await this.keep([cid]);
+    return cid;
+  }
+
+  /**
+   * Fetch a block by its CID, from this node or another, checked against the CID and decrypted
+   * when the colony has a password. Fails with `block_not_found` after `timeoutMs`, 15 s by default.
+   */
+  async getBlock(cid: string, { timeoutMs = BLOCK_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<Uint8Array> {
+    const h = this.need();
+    return getBytes(h.peer.ipfs, cid, { cipher: h.cipher, timeoutMs });
+  }
+
   // ---- reading ------------------------------------------------------------------------------------
 
   /** The colony: its state, the charter and the other documents, members and roles. */
@@ -307,6 +585,83 @@ export class BitbreakNode {
     });
   }
 
+  private postDraft(st: ColonyState, task: TaskSpec, batch?: Map<string, Hash>): Draft {
+    if (typeof task !== 'object' || task === null)
+      throw new BitbreakError('bad_request', 'a task is an object', { rule: 'schema:body' });
+    if (task.inputs !== undefined && !Array.isArray(task.inputs))
+      throw new BitbreakError('bad_request', 'inputs is a list of tasks', { rule: 'schema:ref:inputs' });
+    const refs: Record<string, Hash | Hash[]> = {};
+    const inputs = (task.inputs ?? []).map((ref) => this.inputOf(st, ref, batch));
+    if (inputs.length) refs.inputs = inputs;
+    if (task.replaces !== undefined) refs.replaces = taskOf(st, task.replaces).id;
+    return {
+      kind: 'task.post',
+      refs,
+      to: task.to,
+      body: {
+        label: task.label,
+        worker_type: task.worker_type,
+        instructions: task.instructions,
+        data: task.data,
+        checks: task.checks,
+        attempts: task.attempts ?? DEFAULT_ATTEMPTS,
+        judge: task.judge,
+        plan: task.plan,
+      },
+    };
+  }
+
+  /** An input: a label of the same call's tasks, a task id, `<poster>/<label>`, or one of this member's labels. */
+  private inputOf(st: ColonyState, ref: string, batch?: Map<string, Hash>): Hash {
+    const t = batch?.get(ref) ?? (findTask(st, ref) ?? findTask(st, { poster: this.key, label: ref }))?.id;
+    if (!t)
+      throw new BitbreakError('invalid_reference', `the input "${ref}" is not a task in this colony`, {
+        rule: 'invalid-reference',
+      });
+    return t;
+  }
+
+  /** Fetch a delivery's result record and output, and what the task's checks need to know of them. */
+  private async loadResult(
+    d: DeliveryInfo,
+    timeoutMs: number,
+  ): Promise<{ record: ResultRecord | null; artifact: Artifact | null; input: CheckInput }> {
+    const h = this.need();
+    let record: ResultRecord;
+    try {
+      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
+    } catch (err: any) {
+      const error = `can't fetch the result record ${d.result}: ${err.message}`;
+      return {
+        record: null,
+        artifact: null,
+        input: { retrievable: false, error, text: null, bytes: 0, contentType: d.contentType },
+      };
+    }
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    return {
+      record,
+      artifact,
+      input: {
+        retrievable: artifact.ok,
+        error: artifact.error,
+        text: artifact.text,
+        bytes: artifact.bytes.length,
+        contentType: artifact.contentType,
+        finishReason: record.finish_reason,
+      },
+    };
+  }
+
+  /** Pin blocks, so this node keeps them (14.4). */
+  private async keep(cids: Array<string | undefined>) {
+    const h = this.need();
+    for (const cid of cids) {
+      if (!cid) continue;
+      await pin(h.peer.ipfs, cid).catch((err) => this.logger.warn(`could not keep block ${cid}: ${err.message}`));
+    }
+  }
+
   /** The colony this node holds, or `no_colony`. */
   private need(): Held {
     if (this.stopped) throw new Error('the node has stopped');
@@ -344,6 +699,68 @@ export class BitbreakNode {
     this.lifecycle = run.catch(() => {});
     return run;
   }
+}
+
+/** Order a plan's tasks so that each comes after the tasks of the same call it names as inputs. */
+function planOrder(tasks: TaskSpec[]): TaskSpec[] {
+  if (!Array.isArray(tasks) || tasks.length === 0)
+    throw new BitbreakError('bad_request', 'a plan needs at least one task', { rule: 'schema:plan' });
+  const byLabel = new Map<string, TaskSpec>();
+  for (const t of tasks) {
+    if (typeof t !== 'object' || t === null || typeof t.label !== 'string')
+      throw new BitbreakError('bad_request', "every one of a plan's tasks needs a label", { rule: 'schema:label' });
+    if (byLabel.has(t.label))
+      throw new BitbreakError('bad_request', `two of the plan's tasks are labeled "${t.label}"`, {
+        rule: 'duplicate-label',
+      });
+    byLabel.set(t.label, t);
+  }
+  const order: TaskSpec[] = [];
+  const done = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (t: TaskSpec) => {
+    if (done.has(t.label)) return;
+    if (visiting.has(t.label))
+      throw new BitbreakError('bad_request', `the plan's inputs form a cycle through "${t.label}"`, {
+        rule: 'plan-cycle',
+      });
+    visiting.add(t.label);
+    for (const input of Array.isArray(t.inputs) ? t.inputs : []) {
+      const dep = byLabel.get(input);
+      if (dep) visit(dep);
+    }
+    visiting.delete(t.label);
+    done.add(t.label);
+    order.push(t);
+  };
+  for (const t of tasks) visit(t);
+  return order;
+}
+
+/** A task by its id or its poster and label, or `invalid_reference`. */
+function taskOf(st: ColonyState, ref: TaskRef): TaskInfo {
+  const t = findTask(st, ref);
+  if (!t)
+    throw new BitbreakError('invalid_reference', `${JSON.stringify(ref)} is not a task in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return t;
+}
+
+function claimInfo(st: ColonyState, id: Hash): { t: TaskInfo; c: ClaimInfo } {
+  const found = claimOf(st, id);
+  if (!found)
+    throw new BitbreakError('invalid_reference', `${id} is not a claim in this colony`, { rule: 'invalid-reference' });
+  return found;
+}
+
+function deliveryInfo(st: ColonyState, id: Hash): { t: TaskInfo; d: DeliveryInfo } {
+  const found = deliveryOf(st, id);
+  if (!found)
+    throw new BitbreakError('invalid_reference', `${id} is not a delivery in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return found;
 }
 
 /** A version by its id, or `invalid_reference`. */

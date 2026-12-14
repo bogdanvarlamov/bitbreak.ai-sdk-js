@@ -5,7 +5,16 @@ export { BitbreakError } from './errors.js';
 export type { BitbreakErrorCode, BitbreakErrorOptions } from './errors.js';
 export { ontologyText, ontologyHash, ONTOLOGY_SHA256, ONTOLOGY_SOURCE } from './ontology.js';
 export { createNode, BitbreakNode } from './node.js';
-export type { FoundOptions, OpenOptions, ProposeOptions } from './node.js';
+export type {
+  FoundOptions,
+  JudgeOptions,
+  OpenOptions,
+  PostedPlan,
+  ProposeOptions,
+  RecordOptions,
+  TaskSpec,
+} from './node.js';
+export type { TaskRef } from './reader.js';
 export { formatColonyDetails, parseColonyDetails } from './details.js';
 export type { ColonyDetails } from './details.js';
 export type { ColonyView, DocumentView, VersionView } from './reader.js';
@@ -25,6 +34,7 @@ export type {
   ResultRecord,
 } from './results.js';
 export { acceptIfChecksPass } from './handler.js';
+export { DEFAULT_LEASE_MS, LEASE_GRACE_MS } from './leases.js';
 export type { AcceptFn, AcceptVerdict, Handler, HandlerContext, HandlerResult, Task, WorkOptions } from './handler.js';
 export { consoleLogger, silentLogger } from './options.js';
 export type { Logger } from './options.js';

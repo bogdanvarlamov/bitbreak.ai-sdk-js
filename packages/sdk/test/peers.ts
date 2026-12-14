@@ -3,7 +3,15 @@
 import { DataDir } from '../src/datadir.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from '../src/network.js';
 import { resolveOptions, type Logger } from '../src/options.js';
-import { BitbreakError, createNode, type BitbreakErrorCode, type BitbreakNode, type Key } from '../src/index.js';
+import {
+  BitbreakError,
+  createNode,
+  type BitbreakErrorCode,
+  type BitbreakNode,
+  type ColonyState,
+  type Hash,
+  type Key,
+} from '../src/index.js';
 import { tmpDir } from './colony.js';
 
 /** Collects log lines; prints them when BITBREAK_TEST_LOG=1. */
@@ -90,6 +98,12 @@ export async function twoFounders(
   }
   return { a, b, dirs };
 }
+
+/** The state a node replayed last. Tests read it to see what a node holds without going through its views. */
+export const stateOf = (n: BitbreakNode): ColonyState => (n as any).held.log.state;
+
+/** Whether a node has replayed an entry and found it valid. */
+export const replayed = (n: BitbreakNode, hash: Hash): boolean => stateOf(n).kinds.has(hash);
 
 /** Matches a BitbreakError with this code, and this rule when one is given. */
 export const refused = (code: BitbreakErrorCode, rule?: string) => (err: unknown) =>
