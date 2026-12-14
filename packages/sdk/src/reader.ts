@@ -5,7 +5,7 @@
 import type { Check, ChecksSpec } from './checks.js';
 import { BitbreakError } from './errors.js';
 import { buildEnvelope, type Envelope, type Hash, type Key, type Verdict } from './entries.js';
-import { DEFAULT_LEASE_MS, isLive, leaseEnd } from './leases.js';
+import { DEFAULT_LEASE_MS, isLive, lapsesAt, leaseEnd } from './leases.js';
 import {
   check,
   isActiveMember,
@@ -404,33 +404,138 @@ export function mayJudge(st: ColonyState, key: Key, delivery: Hash): boolean {
   return check(st, key, buildEnvelope('task.judge', { delivery }, { verdict: 'send-back', checks: [] })) === null;
 }
 
-/** What needs `key`: work addressed to it, verdicts it owes, versions it must sign, and its invitation. */
-export function needsView(st: ColonyState, key: Key, now: number): NeedsView {
+/** What needs `key` in the state, before it becomes views. needs(), entries() and follow share it. */
+interface Needs {
+  tasks: TaskInfo[];
+  verdicts: Array<{ t: TaskInfo; d: DeliveryInfo }>;
+  signatures: VersionInfo[];
+  invitation: InvitationInfo | null;
+}
+
+function needsOf(st: ColonyState, key: Key, now: number): Needs {
   const tasks = [...st.tasks.values()];
-  const invitation = isActiveMember(st, key) ? null : usableInvitation(st, key);
   return {
-    key,
-    tasks: tasks.filter((t) => t.to !== null && canClaim(st, key, t, now)).map((t) => taskView(t, now)),
+    tasks: tasks.filter((t) => t.to !== null && canClaim(st, key, t, now)),
     verdicts: tasks.flatMap((t) => {
       const d = t.current ? t.deliveries.find((x) => x.id === t.current) : undefined;
-      return d && mayJudge(st, key, d.id) ? [{ task: taskView(t, now), delivery: deliveryView(d) }] : [];
+      return d && mayJudge(st, key, d.id) ? [{ t, d }] : [];
     }),
-    signatures: [...st.versions.values()]
-      .filter((v) => {
-        if (v.state !== 'proposed') return false;
-        const env = buildEnvelope('doc.sign', { version: v.id }, { sha256: v.sha256 });
-        return check(st, key, env) === null;
-      })
-      .map((v) => versionView(st, v)),
-    invitation: invitation ? { ...invitation } : null,
+    signatures: [...st.versions.values()].filter((v) => {
+      if (v.state !== 'proposed') return false;
+      return check(st, key, buildEnvelope('doc.sign', { version: v.id }, { sha256: v.sha256 })) === null;
+    }),
+    invitation: isActiveMember(st, key) ? null : usableInvitation(st, key),
   };
+}
+
+/** What needs `key`: work addressed to it, verdicts it owes, versions it must sign, and its invitation. */
+export function needsView(st: ColonyState, key: Key, now: number): NeedsView {
+  const n = needsOf(st, key, now);
+  return {
+    key,
+    tasks: n.tasks.map((t) => taskView(t, now)),
+    verdicts: n.verdicts.map(({ t, d }) => ({ task: taskView(t, now), delivery: deliveryView(d) })),
+    signatures: n.signatures.map((v) => versionView(st, v)),
+    invitation: n.invitation ? { ...n.invitation } : null,
+  };
+}
+
+/** The parts of Needs You. */
+export type NeedsPart = 'tasks' | 'verdicts' | 'signatures' | 'invitation';
+
+/** An item in a member's Needs You: the entry that stands for it, and the key the follow feed keeps it by. */
+export interface NeedsItem {
+  part: NeedsPart;
+  /** A task's post, a delivery, a version's proposal, or the invitation. */
+  entry: ValidEntry;
+  key: string;
+}
+
+/**
+ * The key a task's item is kept by: its id and how many of its claims ended. A failure, a release
+ * or a delivery ends a claim, so a task that comes back into Needs You after a failure, a release or
+ * a send-back has a new key, while the member's own claim and its renewals keep the key.
+ */
+export function taskItemKey(t: TaskInfo): string {
+  return `${t.id}#${t.claims.filter((c) => c.ended !== null).length}`;
+}
+
+/** The items of these parts of `key`'s Needs You, in log order of their entries. */
+export function needsItems(st: ColonyState, key: Key, now: number, parts: readonly NeedsPart[]): NeedsItem[] {
+  const n = needsOf(st, key, now);
+  const want = new Set(parts);
+  const items: Array<{ part: NeedsPart; hash: Hash; key: string }> = [];
+  if (want.has('tasks')) for (const t of n.tasks) items.push({ part: 'tasks', hash: t.id, key: taskItemKey(t) });
+  if (want.has('verdicts')) for (const { d } of n.verdicts) items.push({ part: 'verdicts', hash: d.id, key: d.id });
+  if (want.has('signatures')) for (const v of n.signatures) items.push({ part: 'signatures', hash: v.id, key: v.id });
+  if (want.has('invitation') && n.invitation) {
+    const h = n.invitation.hash;
+    items.push({ part: 'invitation', hash: h, key: h });
+  }
+  const at = new Map(st.entries.map((e, i) => [e.hash, i]));
+  return items
+    .filter((i) => at.has(i.hash))
+    .sort((x, y) => at.get(x.hash)! - at.get(y.hash)!)
+    .map((i) => ({ part: i.part, entry: st.entries[at.get(i.hash)!], key: i.key }));
+}
+
+/**
+ * The keys of every item that is still open, and so may be or come to be in a member's Needs You:
+ * unsettled tasks, deliveries without a verdict on them, undecided versions and unused invitations.
+ */
+export function openItemKeys(st: ColonyState): Set<string> {
+  const keys = new Set<string>();
+  for (const t of st.tasks.values()) {
+    if (isSettled(t)) continue;
+    keys.add(taskItemKey(t));
+    for (const d of t.deliveries) if (!d.verdict) keys.add(d.id);
+  }
+  for (const v of st.versions.values()) if (v.state === 'proposed') keys.add(v.id);
+  for (const i of st.invitations.values()) if (!i.used) keys.add(i.hash);
+  return keys;
+}
+
+/**
+ * When the next lease lapses, by this node's clock, that keeps a task addressed to `key` or a role
+ * it holds out of its Needs You, or null when no lease does.
+ */
+export function nextLapse(st: ColonyState, key: Key, now: number): number | null {
+  let next: number | null = null;
+  for (const t of st.tasks.values()) {
+    if (t.to === null || isSettled(t) || !matchesAddressee(st, key, t.to, rulesUnder(st, t.under))) continue;
+    for (const c of t.claims) {
+      if (c.by === key || !isLive(c, now)) continue;
+      const at = lapsesAt(c);
+      if (next === null || at < next) next = at;
+    }
+  }
+  return next;
 }
 
 // ---- entries and filters ------------------------------------------------------------------------------
 
-/** The named filters: laws (the genesis, documents and membership), work (tasks and records), and two for a member. */
+/**
+ * The named filters. `laws` (the genesis, documents and membership) and `work` (tasks and records)
+ * select entries by kind. `addressed-to-me` and `verdicts-i-owe` select what is in the member's
+ * Needs You (see NEEDS_FILTERS).
+ */
 export const NAMED_FILTERS = ['laws', 'work', 'addressed-to-me', 'verdicts-i-owe'] as const;
 export type NamedFilter = (typeof NAMED_FILTERS)[number];
+
+/**
+ * The named filters that select what needs the member, and the parts of Needs You each selects:
+ * `addressed-to-me` the tasks it can claim that are addressed to it or a role it holds, the versions
+ * waiting for its signature and its invitation; `verdicts-i-owe` the deliveries waiting for its verdict.
+ */
+const NEEDS_FILTERS: Partial<Record<NamedFilter, readonly NeedsPart[]>> = {
+  'addressed-to-me': ['tasks', 'signatures', 'invitation'],
+  'verdicts-i-owe': ['verdicts'],
+};
+
+/** The parts of Needs You a filter selects, or null for a filter that selects entries. */
+export function needsParts(f: EntryFilter): readonly NeedsPart[] | null {
+  return (f.named !== undefined && NEEDS_FILTERS[f.named]) || null;
+}
 
 /** Selects entries. Every field given must match; a list matches any of its values. */
 export interface EntryFilter {
@@ -513,45 +618,22 @@ function taskOfEntry(st: ColonyState, e: ValidEntry): TaskInfo | undefined {
   }
 }
 
-function matchesNamed(st: ColonyState, e: ValidEntry, name: NamedFilter, me: Key): boolean {
-  const kind = e.env.kind;
+function matchesNamed(kind: string, name: NamedFilter): boolean {
   switch (name) {
     case 'laws':
       return kind === 'genesis' || kind.startsWith('doc.') || kind.startsWith('member.');
     case 'work':
       return kind.startsWith('task.') || kind.startsWith('rec:');
-    case 'addressed-to-me': {
-      if (kind === 'member.invite') return e.env.body.key === me;
-      const to = e.env.to;
-      if (to === undefined) return false;
-      const rules = kind === 'task.post' ? rulesUnder(st, e.env.under ?? null) : st.rules;
-      return matchesAddressee(st, me, to, rules);
-    }
-    case 'verdicts-i-owe': {
-      if (kind !== 'task.deliver') return false;
-      const t = deliveryOf(st, e.hash)?.t;
-      return t?.current === e.hash && mayJudge(st, me, e.hash);
-    }
+    default:
+      throw new Error(`the named filter ${name} selects what needs a member: read it with needsItems()`);
   }
 }
 
 /**
- * Whether a valid entry that doesn't match a filter now may match it later, for the member `me`.
- * Only `verdicts-i-owe` changes that way as work goes on: a delivery is owed once the deliveries
- * before it on its task are sent back. One the member judges may come to be owed until it gets a
- * verdict, its task settles or the colony ends. The follow feed keeps such entries in its cursor.
+ * Whether a valid entry matches a filter that selects entries. The Needs You filters select items
+ * instead (needsParts), so callers apply them with needsItems() and match the other fields here.
  */
-export function mayMatchLater(st: ColonyState, e: ValidEntry, f: EntryFilter, me: Key): boolean {
-  if (f.named !== 'verdicts-i-owe' || st.colony === 'closed' || st.colony === 'abandoned') return false;
-  const found = e.env.kind === 'task.deliver' ? deliveryOf(st, e.hash) : undefined;
-  if (!found || found.d.verdict || isSettled(found.t) || !entryMatches(st, e, { ...f, named: undefined }, me))
-    return false;
-  const { t, d } = found;
-  return matchesAddressee(st, me, t.judge ?? t.poster, rulesUnder(st, t.under)) && (d.by !== me || me === t.poster);
-}
-
-/** Whether a valid entry matches a filter, for the member `me`. */
-export function entryMatches(st: ColonyState, e: ValidEntry, f: EntryFilter, me: Key): boolean {
+export function entryMatches(st: ColonyState, e: ValidEntry, f: EntryFilter): boolean {
   const kinds = oneOrMany(f.kind);
   if (kinds && !kinds.includes(e.env.kind)) return false;
   const signers = oneOrMany(f.signer);
@@ -566,12 +648,18 @@ export function entryMatches(st: ColonyState, e: ValidEntry, f: EntryFilter, me:
   const refs = oneOrMany(f.ref);
   if (refs && !Object.values(e.env.refs).some((v) => (Array.isArray(v) ? v : [v]).some((h) => refs.includes(h))))
     return false;
-  return f.named === undefined || matchesNamed(st, e, f.named, me);
+  return f.named === undefined || matchesNamed(e.env.kind, f.named);
 }
 
-/** The valid entries that match a filter, in log order. */
-export function entriesView(st: ColonyState, f: EntryFilter, me: Key): EntryView[] {
-  return st.entries.filter((e) => entryMatches(st, e, f, me)).map(entryView);
+/**
+ * The valid entries that match a filter, in log order. With a Needs You filter, the entries of the
+ * items in the member's Needs You now.
+ */
+export function entriesView(st: ColonyState, f: EntryFilter, me: Key, now: number): EntryView[] {
+  const parts = needsParts(f);
+  const fields = { ...f, named: undefined };
+  const entries = parts ? needsItems(st, me, now, parts).map((i) => i.entry) : st.entries;
+  return entries.filter((e) => entryMatches(st, e, parts ? fields : f)).map(entryView);
 }
 
 export function invalidView(st: ColonyState): InvalidEntry[] {

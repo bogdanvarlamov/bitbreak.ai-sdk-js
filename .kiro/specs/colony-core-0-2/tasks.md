@@ -44,14 +44,14 @@ Sub-tasks 5.5 and 6.7 were added after task 9, from the user's decisions on find
   - [x] 5.4 Implement the Writer: build envelopes, run the kind's guard against the current state, add the node-side checks (live leases, task checks on acceptance, unreadable rules), serialize appends, wait for Replay, and throw `BitbreakError` with its codes. _Requirements: 4.8, 7.4, 10.4, 11.2_
   - [x] 5.5 Announce each node's addresses on the colony's own pubsub topic, and dial the colony's nodes it learns of there, so that a node connected to any of the colony's nodes reaches the others without mDNS and without writing addresses to the log. Extend the end-to-end tests: with mDNS off, a member the founder invited reaches a member another member invited, and as the judge of that member's task fetches its results. _Requirements: 3.1, 3.5_
 
-- [ ] 6. Node API and reading
+- [x] 6. Node API and reading
   - [x] 6.1 Implement the colony and membership calls: `createNode`, `key`, `found`, `open`, `invite`, `join` and `leave`, with colony details as one string. _Requirements: 1.3, 2.1, 2.5, 3.1, 5.1, 5.4, 5.5, 5.7_
   - [x] 6.2 Implement the document calls `propose`, `sign` and `decline`, keeping the text of versions in force or waiting on the node's storage. _Requirements: 6.1, 6.4, 6.11_
   - [x] 6.3 Implement the task calls `post`, `claim`, `renew`, `release`, `fail`, `deliver` (which stores the result first), `judge` and `withdraw`; the plan helpers `postPlan`, `addToPlan` and `closePlan`, with inputs named by label and posted in dependency order; `record`; and `putBlock` and `getBlock`, with CID checks, a time limit and keeping delivered and accepted blocks. _Requirements: 9.1, 9.2, 10.1, 10.8, 10.11, 11.1, 12.4, 13.1, 14.1, 14.2, 14.3, 14.4_
   - [x] 6.4 Implement the views `colony`, `task`, `tasks`, `claimable` (with local lease lapse and its grace), `plans`, `result`, `needs`, `entries` with filters and named filters, `invalid`, `status` and `ontology`. _Requirements: 3.4, 4.9, 15.1, 15.2, 15.3, 15.5, 15.6, 17.2, 19.4_
   - [x] 6.5 Implement `follow`: the heads cursor, the valid entries the cursor's heads don't reach, in log order, filtering, and waiting for new entries. _Requirements: 15.4_
   - [x] 6.6 Add two-node integration tests for each group of calls, including each refusal code. _Requirements: 4.8, 5.1, 6.4, 9.1, 10.1, 11.1, 13.1, 14.2, 15.4_
-  - [ ] 6.7 Make the named filters `addressed-to-me` and `verdicts-i-owe` select what needs the member, in `entries` and in `follow`: the feed returns an item when it newly appears in `needs(member)` since the caller's cursor, including after the member joins, after a new charter gives it a role, and when a delivery becomes current. Add unit and two-node tests. _Requirements: 15.3, 15.4, 15.5_
+  - [x] 6.7 Make the named filters `addressed-to-me` and `verdicts-i-owe` select what needs the member, in `entries` and in `follow`: the feed returns an item when it newly appears in `needs(member)` since the caller's cursor, including after the member joins, after a new charter gives it a role, and when a delivery becomes current. Add unit and two-node tests. _Requirements: 15.3, 15.4, 15.5_
 
 - [x] 7. Checkpoint: the Node API builds, and every unit, property-based and two-node test passes.
 

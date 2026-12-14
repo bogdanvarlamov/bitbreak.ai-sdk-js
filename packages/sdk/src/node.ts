@@ -672,10 +672,13 @@ export class BitbreakNode {
     return needsView(await this.state(), key, Date.now());
   }
 
-  /** The valid entries that match a filter or a named filter, in log order. */
+  /**
+   * The valid entries that match a filter or a named filter, in log order. `addressed-to-me` and
+   * `verdicts-i-owe` select the entries of what is in this member's needs() now.
+   */
   async entries(filter?: EntryFilter | NamedFilter): Promise<EntryView[]> {
     const f = toFilter(filter);
-    return entriesView(await this.state(), f, this.key);
+    return entriesView(await this.state(), f, this.key, Date.now());
   }
 
   /** The entries Replay found invalid, each with the rule it broke. */
@@ -711,9 +714,11 @@ export class BitbreakNode {
   /**
    * Follow the colony's valid entries from a cursor, with a filter: first those the cursor's heads
    * don't reach, in log order, then new ones as they arrive, also when they belong earlier in the
-   * log's order. With `verdicts-i-owe`, a delivery the feed passed over is returned once it is owed.
-   * Each item carries the cursor to resume from after it. `wait: false` ends the feed once the
-   * caller has every matching entry; `signal` ends it when it aborts, as does stopping the node.
+   * log's order. With `addressed-to-me` or `verdicts-i-owe`, the feed returns each item of this
+   * member's needs() when it comes into them and the cursor doesn't hold it: also after the member
+   * joins, after a new charter gives it a role, or when a delivery becomes current. Each item
+   * carries the cursor to resume from after it. `wait: false` ends the feed once the caller has
+   * every matching entry; `signal` ends it when it aborts, as does stopping the node.
    */
   async *follow(opts: FollowOptions = {}): AsyncGenerator<FollowItem> {
     yield* followLog(this.need().log, this.key, opts);

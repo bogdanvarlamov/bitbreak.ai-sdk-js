@@ -1,7 +1,8 @@
 // Two-node integration tests of the follow feed.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import type { BitbreakNode, FollowItem, Hash } from '../src/index.js';
+import type { BitbreakNode, FollowItem, Hash, NamedFilter } from '../src/index.js';
+import { rulesCharter } from './colony.js';
 import { refused, replayed, stopNodes, twoFounders, until } from './peers.js';
 
 const T = { timeout: 120000 };
@@ -54,6 +55,61 @@ describe('follow', { concurrency: false }, () => {
       [note],
     );
     await assert.rejects(b.follow({ cursor: 'nonsense' }).next(), refused('bad_request', 'invalid-cursor'));
+  });
+
+  test("B's Needs You feeds return what comes to need B, also once a new charter makes B an editor", T, async () => {
+    const editors = (keys: string[]) =>
+      rulesCharter({ roles: { editor: keys }, documents: { playbook: { sign: { of: { role: 'editor' }, need: 1 } } } });
+    const addressed: Hash[] = [];
+    const owed: Hash[] = [];
+    const ac = new AbortController();
+    const read = async (filter: NamedFilter, into: Hash[]) => {
+      for await (const item of b.follow({ filter, signal: ac.signal })) into.push(item.entry.hash);
+    };
+    const reading = Promise.all([read('addressed-to-me', addressed), read('verdicts-i-owe', owed)]);
+    const given = (list: Hash[], hash: Hash, what: string) => until(() => list.includes(hash), 30000, what);
+    const inForce = (v: Hash) =>
+      until(
+        async () => (await a.colony()).charter?.id === v && (await b.colony()).charter?.id === v,
+        30000,
+        'the charter to come into force',
+      );
+    try {
+      // A charter that names A the only editor. B, a founding member, must sign it.
+      const second = await a.propose({ kind: 'charter', text: editors([a.key]) });
+      await a.sign(second);
+      await given(addressed, second, 'B to be asked to sign the charter');
+      await b.sign(second);
+      await inForce(second);
+      const playbook = await a.propose({ kind: 'playbook', text: '# Playbook\n' });
+      const old = await a.post({ label: 'review', to: 'role:editor', instructions: 'Review the playbook' });
+
+      // A new charter makes B an editor too. The playbook now needs B's signature; the task posted
+      // under the charter before still goes to the editors that charter names.
+      const third = await a.propose({ kind: 'charter', text: editors([a.key, b.key]) });
+      await a.sign(third);
+      await given(addressed, third, 'B to be asked to sign the new charter');
+      await b.sign(third);
+      await inForce(third);
+      await given(addressed, playbook, 'B to be asked to sign the playbook');
+      const ask = await a.post({ label: 'review-2', to: 'role:editor', instructions: 'Review it again' });
+      await given(addressed, ask, 'B to be given the task for editors');
+      assert.equal(addressed.includes(old), false, 'the earlier task goes to the editors of the earlier charter');
+
+      // A delivers on a task the editors judge: B owes the verdict, and owes it again on the redo.
+      const job = await a.post({ label: 'job', worker_type: 'writer', instructions: 'Write', judge: 'role:editor' });
+      const draft = await a.deliver(await a.claim(job), 'a draft');
+      await given(owed, draft, 'B to owe the verdict');
+      await b.judge(draft, { verdict: 'send-back', note: 'longer, please' });
+      await synced(a, (await b.task(job))!.deliveries[0].verdict!.id, 'A to replay the verdict');
+      const redo = await a.deliver(await a.claim(job), 'a longer draft');
+      await given(owed, redo, 'B to owe the verdict on the redo');
+      assert.deepEqual(addressed, [second, third, playbook, ask]);
+      assert.deepEqual(owed, [draft, redo]);
+    } finally {
+      ac.abort();
+      await reading;
+    }
   });
 
   test('a waiting feed ends when its signal aborts, and when the node stops', T, async () => {

@@ -10,8 +10,9 @@ import {
   type FollowSource,
 } from '../src/follow.js';
 import type { LogGraph } from '../src/log.js';
-import type { ColonyState, Hash } from '../src/index.js';
-import { K, TestColony } from './colony.js';
+import { nextLapse } from '../src/reader.js';
+import { LEASE_GRACE_MS, type ColonyState, type Hash } from '../src/index.js';
+import { K, TestColony, rulesCharter } from './colony.js';
 import { refused } from './peers.js';
 
 const [F, A, B] = K;
@@ -84,10 +85,12 @@ describe('the follow feed', () => {
       added: ['hashd004'],
     });
     assert.deepEqual(seen, reach(next, ['hashd004']), 'what the caller has seen grows with each entry');
-    const cursor = { heads: ['hashb002', 'hashc003'], pending: ['hasha001'] };
+    const cursor = { heads: ['hashb002', 'hashc003'], given: ['hasha001#2', 'hashd004'] };
     assert.deepEqual(decodeCursor(encodeCursor(cursor)), cursor);
-    assert.deepEqual(decodeCursor(undefined), { heads: [], pending: [] });
+    assert.deepEqual(decodeCursor(undefined), { heads: [], given: [] });
     assert.throws(() => decodeCursor('not a cursor'), refused('bad_request', 'invalid-cursor'));
+    const old = Buffer.from(JSON.stringify({ heads: [], pending: [] })).toString('base64url');
+    assert.throws(() => decodeCursor(old), refused('bad_request', 'invalid-cursor'));
   });
 
   test('returns the matching entries the cursor does not reach, in log order, and resumes after each', async () => {
@@ -149,7 +152,7 @@ describe('the follow feed', () => {
     );
   });
 
-  test('returns a delivery it passed over once the verdict on it is owed, waiting or from a cursor', async () => {
+  test('returns a delivery once the verdict on it is owed, waiting or from a cursor', async () => {
     const c = new TestColony();
     c.found([A, B]);
     // Two claimants deliver on one task; the second delivery is owed only once the first is sent back.
@@ -170,8 +173,8 @@ describe('the follow feed', () => {
     const cursor = given[1].cursor;
     assert.deepEqual(
       decodeCursor(cursor),
-      { heads: [other], pending: [second] },
-      'the cursor keeps what it passed over',
+      { heads: [], given: [first, other] },
+      'the cursor keeps the deliveries the feed returned',
     );
 
     c.judge(F, first, 'send-back');
@@ -198,7 +201,89 @@ describe('the follow feed', () => {
       later.map((i) => i.entry.hash),
       [third],
     );
-    assert.deepEqual(decodeCursor(later[0].cursor).pending, [], 'a delivery with a verdict leaves the cursor');
+    assert.deepEqual(decodeCursor(later[0].cursor).given, [other, third], 'deliveries with a verdict leave the cursor');
+  });
+
+  test('returns a task addressed to a role once the member joins, and again after a send-back', async () => {
+    const c = new TestColony();
+    // The charter names B as a writer before B is a member.
+    c.found([A], rulesCharter({ roles: { writer: [B] } }));
+    const task = c.post(F, 'essay', { to: 'role:writer' });
+    const log = new MemoryLog(c);
+    const addressed = (cursor?: string) =>
+      collect(follow(log, B, { cursor, filter: 'addressed-to-me', wait: false }, () => 0));
+    assert.deepEqual(await addressed(), [], 'B is not a member yet');
+
+    const invitation = c.invite(F, B, 'member');
+    log.update();
+    const feed = follow(log, B, { filter: 'addressed-to-me' }, () => 0);
+    assert.equal((await feed.next()).value?.entry.hash, invitation, 'first its invitation');
+    c.join(B, invitation, c.charter()!);
+    log.update();
+    const item = (await feed.next()).value!;
+    assert.equal(item.entry.hash, task, 'then the task, once B holds the role as a member');
+
+    const claim = c.claim(B, task);
+    c.renew(B, claim);
+    log.update();
+    assert.deepEqual(await addressed(item.cursor), [], "B's own claim and renewal don't return the task again");
+    const delivery = c.deliver(B, claim);
+    log.update();
+    assert.deepEqual(await addressed(item.cursor), [], 'a delivered task needs nobody to claim it');
+    c.judge(F, delivery, 'send-back', 'shorter');
+    log.update();
+    assert.equal((await feed.next()).value?.entry.hash, task, 'the waiting feed returns it again after the send-back');
+    await feed.return(undefined);
+    assert.deepEqual(
+      (await addressed(item.cursor)).map((i) => i.entry.hash),
+      [task],
+      'so does a feed resumed from before the send-back',
+    );
+  });
+
+  test('returns a version once a new charter makes the member a required signer', async () => {
+    const c = new TestColony();
+    const editors = { playbook: { sign: { of: { role: 'editor' }, need: 1 } } };
+    c.found([A], rulesCharter({ documents: editors }));
+    const playbook = c.propose(F, 'playbook', '# Playbook\n');
+    const log = new MemoryLog(c);
+    const feed = follow(log, A, { filter: 'addressed-to-me' }, () => 0);
+    const next = c.propose(F, 'charter', rulesCharter({ roles: { editor: [A] }, documents: editors }), c.charter()!);
+    log.update();
+    assert.equal(
+      (await feed.next()).value?.entry.hash,
+      next,
+      'the new charter waits for A, a founding member; the playbook needs an editor, and there is none',
+    );
+    c.sign(F, next);
+    c.sign(A, next);
+    log.update();
+    assert.equal((await feed.next()).value?.entry.hash, playbook, 'the new charter makes A an editor');
+    await feed.return(undefined);
+  });
+
+  test("returns a task once its inputs are accepted, and once another holder's lease lapses", async () => {
+    const c = new TestColony();
+    c.found([A, B], rulesCharter({ roles: { writer: [A, B] } }));
+    const input = c.post(F, 'input');
+    const task = c.post(F, 'essay', { to: 'role:writer', inputs: [input] });
+    const log = new MemoryLog(c);
+    const at = async (now: number) =>
+      (await collect(follow(log, B, { filter: 'addressed-to-me', wait: false }, () => now))).map((i) => i.entry.hash);
+    assert.deepEqual(await at(0), [], 'its input is not accepted yet');
+    c.judge(F, c.deliver(A, c.claim(A, input)), 'accept');
+    log.update();
+    assert.deepEqual(await at(0), [task]);
+
+    c.claim(A, task, 60000);
+    log.update();
+    assert.deepEqual(await at(0), [], "A's lease holds it");
+    const { lastRenewal } = log.state.tasks.get(task)!.claims[0];
+    const lapse = nextLapse(log.state, B, 0);
+    assert.equal(lapse, lastRenewal.ts + 60000 + LEASE_GRACE_MS, 'the feed knows when to look again');
+    assert.deepEqual(await at(lapse!), [], 'the lease holds until its grace ends');
+    assert.deepEqual(await at(lapse! + 1), [task], 'B can claim it once the lease lapsed, by its clock');
+    assert.equal(nextLapse(log.state, A, 0), null, "A's own lease keeps nothing from A");
   });
 
   test('waits for new entries, and ends when its signal aborts', async () => {

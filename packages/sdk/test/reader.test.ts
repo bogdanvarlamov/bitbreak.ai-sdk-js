@@ -107,8 +107,9 @@ describe('the reader', () => {
     const delivery = c.deliver(A, claim);
     const ask = c.post(F, 'ask', { to: A });
     const note = c.record(A, 'rec:test/note', { text: 'hi' }, { about: job });
+    const invited = c.invite(F, B, 'member');
     const st = c.state();
-    const hashes = (f: EntryFilter | NamedFilter, me = F) => entriesView(st, toFilter(f), me).map((e) => e.hash);
+    const hashes = (f: EntryFilter | NamedFilter, me = F) => entriesView(st, toFilter(f), me, 0).map((e) => e.hash);
 
     assert.deepEqual(hashes({ kind: 'task.claim' }), [claim]);
     assert.deepEqual(hashes({ kind: ['task.claim', 'task.deliver'] }), [claim, delivery]);
@@ -116,13 +117,15 @@ describe('the reader', () => {
     assert.deepEqual(hashes({ to: A }), [ask]);
     assert.deepEqual(hashes({ workerType: 'writer' }), [job, claim, delivery]);
     assert.deepEqual(hashes({ ref: job }), [claim, note]);
-    const laws = entriesView(st, toFilter('laws'), F);
+    const laws = entriesView(st, toFilter('laws'), F, 0);
     assert.equal(laws[0].hash, genesis);
     assert.ok(laws.every((e) => /^(genesis|doc\.|member\.)/.test(e.kind)));
     const work = hashes('work');
     assert.deepEqual(work, [job, claim, delivery, ask, note]);
-    const invitation = st.invitations.values().next().value!.hash;
-    assert.deepEqual(hashes('addressed-to-me', A), [invitation, ask]);
+    // The Needs You filters select what needs the member now: A joined with its invitation already.
+    assert.deepEqual(hashes('addressed-to-me', A), [ask]);
+    assert.deepEqual(hashes('addressed-to-me', B), [invited], 'an invited key is given its invitation');
+    assert.deepEqual(hashes({ named: 'addressed-to-me', kind: 'member.invite' }, A), []);
     assert.deepEqual(hashes('verdicts-i-owe', F), [delivery]);
     assert.deepEqual(hashes('verdicts-i-owe', A), []);
     assert.throws(() => toFilter('everything' as NamedFilter), refused('bad_request', 'invalid-filter'));

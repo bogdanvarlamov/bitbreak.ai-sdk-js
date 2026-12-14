@@ -138,12 +138,9 @@ describe('views', { concurrency: false }, () => {
     const posts = await b.entries({ kind: 'task.post', signer: a.key, workerType: 'writer' });
     assert.ok(posts.length >= 2 && posts.every((e) => e.kind === 'task.post' && e.under === charter));
     assert.deepEqual(
-      (await b.entries('addressed-to-me')).map((e) => [e.kind, e.body.label ?? e.body.key]),
-      [
-        ['member.invite', b.key],
-        ['task.post', 'ask'],
-      ],
-      'its invitation, and the task addressed to a role it holds',
+      (await b.entries('addressed-to-me')).map((e) => [e.kind, e.body.label]),
+      [['task.post', 'ask']],
+      'the task addressed to a role it holds, as in its needs(); it joined with its invitation already',
     );
     await assert.rejects(b.entries('everything' as any), refused('bad_request', 'invalid-filter'));
 
