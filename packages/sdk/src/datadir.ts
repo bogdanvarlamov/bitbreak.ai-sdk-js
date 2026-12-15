@@ -184,9 +184,16 @@ export function restrictToOwner(target: string, kind: 'file' | 'dir') {
   const name = os.userInfo().username;
   const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${name}` : name;
   const grant = kind === 'dir' ? `${user}:(OI)(CI)F` : `${user}:F`;
-  const r = spawnSync('icacls', [target, '/inheritance:r', '/grant:r', grant], { windowsHide: true, encoding: 'utf8' });
-  if (r.status !== 0) {
-    const why = (r.stderr || r.stdout || r.error?.message || '').trim();
-    throw new Error(`could not restrict access to ${target}: ${why}`);
+  // `/reset` drops explicit entries, which `/inheritance:r` alone keeps: some machines, such as CI
+  // runners, give new files explicit entries for other accounts. Then drop the inherited ones too.
+  for (const args of [
+    [target, '/reset'],
+    [target, '/inheritance:r', '/grant:r', grant],
+  ]) {
+    const r = spawnSync('icacls', args, { windowsHide: true, encoding: 'utf8' });
+    if (r.status !== 0) {
+      const why = (r.stderr || r.stdout || r.error?.message || '').trim();
+      throw new Error(`could not restrict access to ${target}: ${why}`);
+    }
   }
 }

@@ -7,11 +7,21 @@ import { DataDir, type ColonyFile } from '../src/datadir.js';
 import { BitbreakError, isKey } from '../src/index.js';
 import { K, tmpDir } from './colony.js';
 
-/** True when no account but the operator's can read the file or directory. */
-function ownerOnly(target: string): boolean {
-  if (process.platform !== 'win32') return (fs.statSync(target).mode & 0o077) === 0;
+/** Asserts that no account but the operator's can read the file or directory. */
+function assertOwnerOnly(target: string, what: string) {
+  if (process.platform !== 'win32') {
+    const mode = fs.statSync(target).mode & 0o777;
+    assert.equal(mode & 0o077, 0, `${what} has mode ${mode.toString(8)}`);
+    return;
+  }
   const acl = spawnSync('icacls', [target], { encoding: 'utf8' }).stdout;
-  return !/Everyone|BUILTIN\\Users|Authenticated Users|BUILTIN\\Administrators|NT AUTHORITY\\SYSTEM/i.test(acl);
+  // The first line starts with the path itself, so look only at the entries.
+  const entries = acl.replace(target, '');
+  assert.doesNotMatch(
+    entries,
+    /Everyone|BUILTIN\\Users|Authenticated Users|BUILTIN\\Administrators|NT AUTHORITY\\SYSTEM/i,
+    `${what} is readable by others:\n${acl}`,
+  );
 }
 
 const colony = (o: Partial<ColonyFile> = {}): ColonyFile => ({
@@ -41,10 +51,10 @@ describe('data dir', () => {
     await dd.memberKey();
     dd.save(colony(), { networkKey: 'ab'.repeat(32), password: 'hunter2' });
     const secretFile = path.join(dd.path, 'colony.secret.json');
-    assert.ok(ownerOnly(dd.path), 'the data dir');
-    assert.ok(ownerOnly(secretFile), 'colony.secret.json');
+    assertOwnerOnly(dd.path, 'the data dir');
+    assertOwnerOnly(secretFile, 'colony.secret.json');
     // Windows lets every account traverse directories, so the keystore must carry the owner-only ACL itself.
-    if (process.platform === 'win32') assert.ok(ownerOnly(path.join(dd.orbitdbDir, 'keystore')), 'the keystore');
+    if (process.platform === 'win32') assertOwnerOnly(path.join(dd.orbitdbDir, 'keystore'), 'the keystore');
     assert.deepEqual(dd.secret(), { networkKey: 'ab'.repeat(32), password: 'hunter2' });
     const pub = fs.readFileSync(path.join(dd.path, 'colony.json'), 'utf8');
     assert.doesNotMatch(pub, /hunter2|abab/, 'colony.json holds no secret');
