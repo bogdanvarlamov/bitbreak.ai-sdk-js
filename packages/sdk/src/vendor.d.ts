@@ -2,12 +2,7 @@
 declare module '@orbitdb/core' {
   export function createOrbitDB(options: { ipfs: any; id?: string; directory?: string }): Promise<any>;
   export function IPFSAccessController(options?: { write?: string[] }): any;
-  export function OrbitDBAccessController(options?: { write?: string[] }): any;
-}
-
-declare module '@orbitdb/simple-encryption' {
-  export default function SimpleEncryption(options: { password: string }): Promise<{
-    encrypt(data: Uint8Array): Promise<Uint8Array>;
-    decrypt(data: Uint8Array): Promise<Uint8Array>;
-  }>;
+  export function KeyStore(options?: { path?: string; storage?: any }): Promise<any>;
+  export function Identities(options?: { keystore?: any; path?: string; storage?: any; ipfs?: any }): Promise<any>;
+  export function isValidAddress(address: string): boolean;
 }

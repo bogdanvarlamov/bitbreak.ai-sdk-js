@@ -1,1006 +1,1071 @@
-// The public node: one peer, a root group, optional working groups and a solicitation channel.
-// Ported from the PoC's startAgent() in lib/agent.js. A node is both a requester and a worker:
-// it executes only the types registered with work(), and it can always post.
-import crypto from 'node:crypto';
-import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
+// The Node API: one member key, serving one colony. Every call that writes goes through the Writer,
+// which checks the entry with Replay's guard before it appends; every read is a view of the state
+// Replay computed from the log. The node makes its member key on first start, before any colony
+// exists, so the operator can give it to an inviter. Its networking starts with a colony: a private
+// colony's network key decides which nodes it can reach at all.
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { multiaddr } from '@multiformats/multiaddr';
-import { pin, putRecord } from './blocks.js';
-import { GroupRuntime, type Activity, type ExternalClaim, type WorkerRegistration } from './group.js';
-import type { AcceptFn, HandlerResult, WorkOptions } from './handler.js';
+import { getBytes, getRecord, pin, putBytes, putRecord } from './blocks.js';
+import { runChecks, type Check, type CheckInput, type ChecksSpec } from './checks.js';
+import { ColonyCipher } from './cipher.js';
+import { DataDir, type ColonyFile, type ColonySecret } from './datadir.js';
+import { deliver as storeOutput, toOutput } from './delivery.js';
+import { formatColonyDetails, parseColonyDetails, type ColonyDetails } from './details.js';
+import { follow as followLog, type FollowItem, type FollowOptions } from './follow.js';
 import {
-  addressesOf,
-  announceHeads,
-  bounded,
-  createPeer,
-  openGroupDb,
-  redialBootstrap,
-  stopPeer,
-  waitForSync,
-  type Peer,
-} from './network.js';
-import { resolveOptions, type NodeOptions, type ResolvedOptions } from './options.js';
-import { isStuck, nextPlanAction, planProgress } from './plan.js';
-import { fetchArtifact, loadResult } from './receipt.js';
-import { loadOrCreateEncKey, seal, unseal, type EncKey } from './seal.js';
-import { parseLogEntry, shortId } from './state.js';
-import type { AcceptedResult, PlanDef, TaskDef, TaskState } from './types.js';
+  PLAN_CLOSED,
+  SchemaError,
+  buildEnvelope,
+  isRecordKind,
+  sha256Hex,
+  type Hash,
+  type Key,
+  type Verdict,
+} from './entries.js';
+import { BitbreakError } from './errors.js';
+import type { AcceptFn, HandlerResult, JudgeWithOptions, Registration, WorkOptions } from './handler.js';
+import { JudgeRuntime, type Review } from './judging.js';
+import { DEFAULT_LEASE_MS } from './leases.js';
+import { ColonyLog } from './log.js';
+import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
+import { ONTOLOGY_SHA256, ontologyText } from './ontology.js';
+import { resolveOptions, type Logger, type NodeOptions, type ResolvedOptions } from './options.js';
+import {
+  claimOf,
+  claimableTasks,
+  colonyView,
+  deliveryOf,
+  entriesView,
+  findTask,
+  invalidView,
+  joinRefs,
+  listTasks,
+  needsView,
+  planViews,
+  taskView,
+  toFilter,
+  usableInvitation,
+  type ColonyView,
+  type EntryFilter,
+  type EntryView,
+  type NamedFilter,
+  type NeedsView,
+  type PlanView,
+  type TaskQuery,
+  type TaskRef,
+  type TaskView,
+} from './reader.js';
+import {
+  isActiveMember,
+  planKey,
+  type ClaimInfo,
+  type ColonyState,
+  type ColonyStateName,
+  type DeliveryInfo,
+  type InvalidEntry,
+  type TaskInfo,
+  type VersionInfo,
+} from './replay.js';
+import { fetchArtifact, type Artifact, type Result, type ResultRecord } from './results.js';
+import { PROTOCOL, SDK_VERSION } from './version.js';
+import { WorkerRuntime } from './worker.js';
+import { Writer, type Draft } from './writer.js';
 
-const randomHex = (bytes: number) => crypto.randomBytes(bytes).toString('hex');
+/** How long open() waits for the colony's nodes, unless told otherwise. */
+const OPEN_TIMEOUT_MS = 30_000;
+/** How long fetching a block waits for the colony's nodes, unless told otherwise (14.2). */
+const BLOCK_TIMEOUT_MS = 15_000;
+/** Text results up to this size are stored inside the result record. */
+const INLINE_MAX_BYTES = 32 * 1024;
+const DEFAULT_ATTEMPTS = 3;
+/** The longest check name a verdict's schema takes. */
+const MAX_CHECK_NAME = 200;
 
-export interface WorkingGroupSpec {
-  id: string;
+export interface FoundOptions {
   name: string;
-  network: 'public' | 'private';
-  write_access: 'admin' | 'open';
-  admins: string[];
-  swarm_key: string;
-  password: string;
-  auto_close: boolean;
-  include_log?: boolean;
-  purpose: string;
-  address?: string;
-  bootstrap?: string[];
-  owner?: string;
-}
-
-export interface Invite extends WorkingGroupSpec {
-  kind: 'poc-invite';
-  v: 1;
-  address: string;
-  bootstrap: string[];
-  parent: string;
-  owner: string;
-}
-
-export interface OpenWorkingGroupOptions {
-  id?: string;
-  network?: 'public' | 'private';
+  /** Admit only nodes that hold the colony's network key. Defaults to false: the public network. */
+  private?: boolean;
+  /** Encrypt the colony's entries and blocks with this password. */
   password?: string;
-  auto_close?: boolean;
-  include_log?: boolean;
-  purpose?: string;
-  solicit?: {
-    title?: string;
-    description?: string;
-    worker_types?: string[];
-    max_workers?: number;
-    accept?: 'auto' | 'manual';
-  };
 }
 
-interface Working {
-  rt: GroupRuntime;
-  spec: WorkingGroupSpec;
-  role: 'owner' | 'member';
-  ownPeer: Peer | null;
-  addrs: () => string[];
-}
-
-export interface NodeIdentity {
-  peerId: string;
-  writeIdentity: string;
-  encPublicKey: string;
-  addresses: string[];
-  group: string;
-  dbAddress: string;
-  isAdmin: boolean;
-  canWrite: boolean;
-  admins: string[];
-}
-
-export interface RunOptions {
-  accept?: AcceptFn;
-  /** Give up waiting after this long. Defaults to no limit. */
+export interface OpenOptions {
+  /** How long to wait for the colony's nodes to send its log. Defaults to 30000. */
   timeoutMs?: number;
-  /** Working group id. Defaults to the root group. */
-  group?: string;
 }
 
-export class BitbreakNode extends EventEmitter {
-  readonly opts: ResolvedOptions;
-  peer!: Peer;
-  root!: GroupRuntime;
-  myId = '';
-  private enc!: EncKey;
-  private workers: WorkerRegistration[] = [];
-  private acceptFns = new Map<string, AcceptFn>();
-  private reviewers = new Map<string, AcceptFn>();
-  private working = new Map<string, Working>();
-  private registry: { groups: Record<string, any> } = { groups: {} };
-  private channel: { db: any; state: Map<string, any> } | null = null;
-  private timers: NodeJS.Timeout[] = [];
-  private ticking = false;
+/** A task to post. The node adds the charter in force, which the task runs under. */
+export interface TaskSpec {
+  /** Unique among the poster's tasks. */
+  label: string;
+  /** The kind of worker that does it. A task with neither a worker type nor an addressee is `generic`. */
+  worker_type?: string;
+  /** A member key or `role:<name>`: who may claim it. */
+  to?: string;
+  instructions: string;
+  data?: unknown;
+  /**
+   * Tasks whose accepted results the worker receives: task ids, `<poster key>/<label>`, or labels of
+   * this member's tasks; in postPlan, also labels of the call's other tasks.
+   */
+  inputs?: string[];
+  checks?: ChecksSpec;
+  /** How many claims it allows. Defaults to 3. */
+  attempts?: number;
+  /** A member key or `role:<name>`. Defaults to the poster. */
+  judge?: string;
+  plan?: string;
+  /** One of this member's stuck tasks that this task replaces. */
+  replaces?: TaskRef;
+}
+
+export interface PostOptions {
+  /**
+   * An acceptance function for this task's deliveries. This node runs it when its member judges the
+   * task, ahead of the functions registered with judgeWith().
+   */
+  accept?: AcceptFn;
+}
+
+export interface JudgeOptions {
+  verdict: Verdict;
+  note?: string;
+  /** How long to wait for the result's blocks. Defaults to 15000. */
+  timeoutMs?: number;
+}
+
+export interface RecordOptions {
+  /** A member key or `role:<name>`. */
+  to?: string;
+  /** Earlier entries the record names, one or many under each name. */
+  refs?: Record<string, Hash | Hash[]>;
+}
+
+export interface ResultOptions {
+  /** A delivery of the task, accepted or not. Defaults to the accepted one. */
+  delivery?: Hash;
+  /** How long to wait for the result's blocks. Defaults to 15000. */
+  timeoutMs?: number;
+}
+
+export interface NodeStatus {
+  /** This node's member key. */
+  key: Key;
+  /** The SDK version. */
+  sdk: string;
+  /** The protocol version the SDK implements. */
+  protocol: string;
+  colony: {
+    address: string;
+    name: string;
+    state: ColonyStateName | null;
+    private: boolean;
+    encrypted: boolean;
+  } | null;
+  /** How many of the colony's nodes this node syncs the log with. */
+  peers: number;
+  /** When this node last received entries from another node, by its clock. */
+  lastUpdate: number | null;
+  /** Entries the log holds, valid or not. */
+  entries: number;
+  /** How many of them are invalid. */
+  invalid: number;
+  /** This node's listen addresses. */
+  addresses: string[];
+}
+
+export interface OntologyView {
+  /** The ontology text this SDK bundles. */
+  text: string;
+  /** Its SHA-256. */
+  sha256: string;
+  /** The SHA-256 the colony's genesis names; null before the node holds a colony. Another value means the colony follows another ontology version. */
+  colony: string | null;
+}
+
+/** What postPlan posted: each label's task id. */
+export interface PostedPlan {
+  plan: string;
+  tasks: Record<string, Hash>;
+}
+
+export interface ProposeOptions {
+  /** The document kind: `charter`, `closure`, or a kind the colony names, such as `playbook`. */
+  kind: string;
+  text: string;
+  /** The version it replaces. Defaults to the version in force; `null` for none. */
+  replaces?: Hash | null;
+  /** Closures only: whether the colony is `done` or `dissolved`. */
+  reason?: 'done' | 'dissolved';
+}
+
+/** A colony this node holds, with its network, log and Writer. */
+interface Held {
+  peer: Peer;
+  log: ColonyLog;
+  writer: Writer;
+  cipher: ColonyCipher | null;
+  file: ColonyFile;
+  secret: ColonySecret;
+}
+
+/** Start a node on a data dir. A data dir that holds a colony opens it again. */
+export function createNode(options: NodeOptions): Promise<BitbreakNode> {
+  return BitbreakNode.create(options);
+}
+
+export class BitbreakNode {
+  private held: Held | null = null;
+  private lifecycle: Promise<unknown> = Promise.resolve();
   private stopped = false;
-  private applied = new Set<string>();
-  private opening = new Set<string>();
-  private admitting = new Set<string>();
-  private closing = new Set<string>();
+  private readonly worker: WorkerRuntime;
+  private readonly judging: JudgeRuntime;
 
-  constructor(options: NodeOptions) {
-    super();
-    this.setMaxListeners(0);
-    this.opts = resolveOptions(options);
+  private constructor(
+    private readonly opts: ResolvedOptions,
+    private readonly dataDir: DataDir,
+    /** This node's member key. It signs every entry the node writes. */
+    readonly key: Key,
+  ) {
+    this.judging = new JudgeRuntime({
+      key,
+      logger: opts.logger,
+      judgedFile: dataDir.judgedFile,
+      review: (delivery) => this.review(delivery, BLOCK_TIMEOUT_MS),
+      verdict: (review, verdict, note) => this.giveVerdict(review, verdict, note),
+    });
+    this.worker = new WorkerRuntime({
+      key,
+      logger: opts.logger,
+      trust: opts.trust,
+      claim: (task, o) => this.claim(task, o),
+      renew: (claim, o) => this.renew(claim, o),
+      release: (claim) => this.release(claim),
+      fail: (claim, reason) => this.fail(claim, reason),
+      deliver: (claim, output) => this.deliver(claim, output),
+      result: (task) => this.result(task),
+    });
   }
 
-  override on(event: 'activity', fn: (a: Activity) => void): this;
-  override on(event: 'state', fn: (group: string) => void): this;
-  override on(event: 'stopped', fn: () => void): this;
-  override on(event: string | symbol, fn: (...args: any[]) => void): this;
-  override on(event: string | symbol, fn: (...args: any[]) => void): this {
-    return super.on(event, fn);
+  static async create(options: NodeOptions): Promise<BitbreakNode> {
+    const opts = resolveOptions(options);
+    const dataDir = DataDir.open(opts.dataDir);
+    const node = new BitbreakNode(opts, dataDir, await dataDir.memberKey());
+    await node.reopen();
+    return node;
   }
 
-  private get logger() {
+  private get logger(): Logger {
     return this.opts.logger;
   }
 
-  private groupCtx() {
-    return {
-      opts: this.opts,
-      myId: this.myId,
-      logger: this.logger,
-      workers: this.workers,
-      acceptFns: this.acceptFns,
-      reviewers: this.reviewers,
-      activity: (a: Activity) => this.emit('activity', a),
-      stateChanged: (g: string) => this.emit('state', g),
-      wrote: (db: any) => this.announceSoon(db),
-    };
-  }
+  // ---- colony and membership -----------------------------------------------------------------
 
-  async start() {
-    const o = this.opts;
-    this.peer = await createPeer({ dataDir: o.dataDir, network: o.network, logger: this.logger });
-    this.myId = this.peer.ipfs.libp2p.peerId.toString();
-    this.enc = loadOrCreateEncKey(o.dataDir, (m) => this.logger.warn(m));
-    const db = await openGroupDb(this.peer, {
-      group: o.group,
-      writeAccess: o.writeAccess.mode,
-      admins: o.writeAccess.admins,
-      dbAddress: o.dbAddress,
-      encryptionPassword: o.encryptionPassword,
-    });
-    this.root = new GroupRuntime(this.groupCtx(), this.peer, db, {
-      group: o.group,
-      encryptionPassword: o.encryptionPassword,
-      label: '',
-      postsWork: true,
-      executes: true,
-    });
-    await this.root.init();
-    const a = this.root.access;
-    this.logger.info(
-      `🟢 node ${this.myId} | group ${o.group} | ${o.network.swarmKey ? 'private (swarm key)' : o.network.mode}`,
-    );
-    this.logger.info(`   db address: ${db.address}`);
-    this.logger.info(
-      `   write identity: ${a.me} | ${a.mode === 'admin' ? (a.isAdmin ? 'ADMIN' : a.canWrite ? 'granted' : 'NOT granted') : 'open group'}`,
-    );
-    for (const addr of addressesOf(this.peer)) this.logger.info(`   listening: ${addr}`);
-    if (a.mode === 'admin' && !a.canWrite) {
-      this.logger.warn(
-        `⚠️  this node can read the group but not write to it. Ask an admin to grant write identity ${a.me}`,
-      );
-    }
-    this.peer.ipfs.libp2p.addEventListener('peer:connect', (evt: any) => {
-      this.logger.debug?.(`🔗 connected to peer ${shortId(evt.detail?.toString?.())}`);
-      this.scheduleAnnounce();
-    });
-
-    this.loadRegistry();
-    if (o.channel) {
-      const cdb = await openGroupDb(this.peer, {
-        group: `channel-${o.channel.name}`,
-        writeAccess: o.channel.writeAccess,
-        admins: o.channel.admins,
-        encryptionPassword: '',
-      });
-      this.channel = { db: cdb, state: new Map() };
-      cdb.events.on('update', () => {
-        this.channelTick().catch(() => {});
-      });
-      this.logger.info(`   channel: ${o.channel.name} | ${cdb.address}`);
-    }
-    for (const [id, entry] of Object.entries(this.registry.groups)) {
-      if (entry.status !== 'open') continue;
+  /**
+   * Found a colony: a new log whose first entry is the genesis, with this node's key as the
+   * founder. Returns the colony details to pass to the keys the founder invites.
+   */
+  async found({ name, private: isPrivate = false, password }: FoundOptions): Promise<string> {
+    return this.serial(async () => {
+      this.dataDir.assertCanHold(null);
+      const genesis: Draft = {
+        kind: 'genesis',
+        body: { name, protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder: this.key },
+      };
+      schemaCheck(genesis);
+      checkPassword(password);
+      const networkKey = isPrivate ? randomBytes(32).toString('hex') : null;
+      const peer = await this.startPeer(networkKey, []);
+      let log: ColonyLog | null = null;
       try {
-        await this.attachWorking(entry.spec, entry.role);
-        this.logger.info(`♻️  reopened working group ${id} (${entry.role})`);
-      } catch (e: any) {
-        this.logger.error(`could not reopen working group ${id}: ${e.message}`);
-      }
-    }
-    this.timers.push(
-      setInterval(() => this.tick().catch((e) => this.logger.error(`scan failed: ${e.message}`)), o.scanMs),
-    );
-    // Heals entries a peer failed to verify or never saw. One small pubsub message per log.
-    this.timers.push(setInterval(() => this.announce(), 15000));
-    if (o.network.bootstrap.length)
-      this.timers.push(setInterval(() => redialBootstrap(this.peer).catch(() => {}), 10000));
-    await this.tick();
-    return this;
-  }
-
-  // ---- work and posting ------------------------------------------------------------------
-
-  /** Claim and run tasks of these types. Can be called more than once with different types. */
-  work(options: WorkOptions) {
-    if (!options || !Array.isArray(options.types) || !options.types.length)
-      throw new Error('work() needs a non-empty "types" array');
-    if (typeof options.handler !== 'function') throw new Error('work() needs a "handler" function');
-    const concurrency = options.concurrency ?? 4;
-    if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('"concurrency" must be a positive integer');
-    this.workers.push({ types: options.types.map(String), handler: options.handler, concurrency, running: 0 });
-    this.logger.info(`👷 working types: ${options.types.join(', ')} (concurrency ${concurrency})`);
-    this.scanAll();
-    return this;
-  }
-
-  /**
-   * Review results on the requester's behalf: this node takes the receipt of any task whose
-   * delivery.confirm_by is `type`, and runs `accept` after the built-in checks. A node never
-   * reviews results it produced itself.
-   */
-  review(options: { type: string; accept: AcceptFn }) {
-    if (!options?.type || typeof options.accept !== 'function')
-      throw new Error('review() needs a "type" and an "accept" function');
-    this.reviewers.set(String(options.type), options.accept);
-    this.logger.info(`🧐 reviewing type: ${options.type}`);
-    this.scanAll();
-    return this;
-  }
-
-  /** The worker types registered with work(), plus the types this node reviews. */
-  types(): string[] {
-    return [...new Set([...this.workers.flatMap((w) => w.types), ...this.reviewers.keys()])];
-  }
-
-  group(id?: string): GroupRuntime {
-    if (!id || id === this.opts.group) return this.root;
-    const w = this.working.get(id);
-    if (!w) throw new Error(`no working group "${id}" open on this node`);
-    return w.rt;
-  }
-
-  post(task: TaskDef, opts: { accept?: AcceptFn; group?: string } = {}) {
-    return this.group(opts.group).post(task, opts.accept);
-  }
-
-  postPlan(plan: PlanDef, opts: { accept?: AcceptFn; group?: string } = {}) {
-    return this.group(opts.group).postPlan(plan, opts.accept);
-  }
-
-  /** Post a task and wait until it is accepted. Rejects when it is rejected for good or runs out of attempts. */
-  async run(task: TaskDef, opts: RunOptions = {}): Promise<AcceptedResult> {
-    const { task_id } = await this.post(task, opts);
-    return this.waitForResult(task_id, opts);
-  }
-
-  /** Wait for a task to be accepted and return its result. */
-  async waitForResult(
-    taskId: string,
-    { timeoutMs, group }: { timeoutMs?: number; group?: string } = {},
-  ): Promise<AcceptedResult> {
-    const rt = this.group(group);
-    const t = await this.waitFor(
-      () => {
-        const s = rt.state.get(taskId);
-        if (!s) return undefined;
-        if (s.status === 'acknowledged') return s;
-        if (s.status === 'rejected' || isStuck(s, this.opts.maxAttempts))
-          throw new Error(`task ${taskId} ${s.status}: ${s.error || 'no reason given'}`);
-        return undefined;
-      },
-      timeoutMs,
-      `task ${taskId}`,
-    );
-    return rt.getAccepted(t.task_id);
-  }
-
-  /** Wait until fn returns a value. fn may throw to give up. */
-  waitFor<T>(fn: () => T | undefined, timeoutMs?: number, what = 'condition'): Promise<T> {
-    return new Promise((resolve, reject) => {
-      let timer: NodeJS.Timeout | null = null;
-      const poll = setInterval(check, 1000);
-      const done = () => {
-        this.off('state', check);
-        clearInterval(poll);
-        if (timer) clearTimeout(timer);
-      };
-      function check() {
-        try {
-          const v = fn();
-          if (v !== undefined) {
-            done();
-            resolve(v);
-          }
-        } catch (e) {
-          done();
-          reject(e);
-        }
-      }
-      if (timeoutMs)
-        timer = setTimeout(
-          () => (done(), reject(new Error(`timed out after ${timeoutMs}ms waiting for ${what}`))),
-          timeoutMs,
-        );
-      this.on('state', check);
-      check();
-    });
-  }
-
-  /**
-   * Accepted results as they arrive, for a plan or a list of task ids. Ends when every task is
-   * accepted; throws when a task is stuck.
-   */
-  async *results(sel: { planId?: string; taskIds?: string[]; group?: string }): AsyncGenerator<AcceptedResult> {
-    const rt = this.group(sel.group);
-    const seen = new Set<string>();
-    for (;;) {
-      let ids = sel.taskIds || [];
-      if (sel.planId) {
-        const plan = rt.state.plans.get(sel.planId);
-        if (!plan?.waves) throw new Error(`no plan "${sel.planId}" in group ${rt.name}`);
-        ids = plan.waves.flat().map((t) => String(t.task_id));
-      }
-      for (const id of ids) {
-        const t = rt.state.get(id);
-        if (t?.status === 'acknowledged' && !seen.has(id)) {
-          seen.add(id);
-          yield await rt.getAccepted(id);
-        } else if (t && (t.status === 'rejected' || isStuck(t, this.opts.maxAttempts))) {
-          throw new Error(`task ${id} ${t.status}: ${t.error || 'no reason given'}`);
-        }
-      }
-      if (ids.length && ids.every((id) => seen.has(id))) return;
-      await new Promise<void>((r) => {
-        const done = () => {
-          clearTimeout(t);
-          this.off('state', done);
-          r();
+        const cipher = password ? new ColonyCipher(password) : null;
+        log = await ColonyLog.create(peer, { cipher });
+        const writer = new Writer(log, this.key);
+        await writer.write(genesis);
+        const file: ColonyFile = {
+          address: log.address,
+          name,
+          founder: this.key,
+          private: isPrivate,
+          encrypted: !!password,
+          bootstrap: [],
         };
-        const t = setTimeout(done, 1000);
-        this.once('state', done);
-      });
-    }
-  }
-
-  /** A task's result. By default only accepted results; `requireAccepted: false` also returns delivered ones. */
-  getResult(taskId: string, opts: { group?: string; requireAccepted?: boolean } = {}) {
-    return this.group(opts.group).getAccepted(taskId, { requireAccepted: opts.requireAccepted ?? true });
-  }
-
-  task(taskId: string, group?: string): TaskState | undefined {
-    return this.group(group).state.get(taskId);
-  }
-
-  tasks(group?: string): TaskState[] {
-    return [...this.group(group).state.values()];
-  }
-
-  plans(group?: string) {
-    const rt = this.group(group);
-    return [...rt.state.plans.values()].map((p) => {
-      const progress = planProgress(p, rt.state, { maxAttempts: this.opts.maxAttempts });
-      const next = nextPlanAction(p, rt.state, { maxAttempts: this.opts.maxAttempts });
-      return {
-        plan_id: p.plan_id,
-        requester_id: p.requester_id,
-        completed: p.completed,
-        blocked: next.action === 'blocked',
-        waves: progress.waves,
-      };
+        const secret: ColonySecret = {};
+        if (networkKey) secret.networkKey = networkKey;
+        if (password) secret.password = password;
+        this.dataDir.save(file, secret);
+        this.hold({ peer, log, writer, cipher, file, secret });
+        this.logger.info(`🟢 founded colony "${name}" at ${log.address}`);
+        return this.details();
+      } catch (err) {
+        await log?.close();
+        await stopPeer(peer);
+        throw err;
+      }
     });
   }
-
-  grant(ids: string[], group?: string) {
-    return this.group(group).grant(ids);
-  }
-
-  receive(taskId: string, verdict: { accept: boolean; reason?: string; retry?: boolean }, group?: string) {
-    return this.group(group).receiveManually(taskId, verdict);
-  }
-
-  identity(): NodeIdentity {
-    const a = this.root.access;
-    return {
-      peerId: this.myId,
-      writeIdentity: this.peer.orbitdb.identity.id,
-      encPublicKey: this.enc.publicKey,
-      addresses: addressesOf(this.peer),
-      group: this.opts.group,
-      dbAddress: this.root.db.address,
-      isAdmin: a.isAdmin,
-      canWrite: a.canWrite,
-      admins: a.admins,
-    };
-  }
-
-  /** Wait until a peer has joined the root group and updates have gone quiet. */
-  sync(maxMs = this.opts.syncWaitMs) {
-    return waitForSync(this.root.db, { maxMs }).then(async (r) => {
-      await this.root.refresh();
-      await this.root.refreshAccess();
-      return r;
-    });
-  }
-
-  // ---- external workers (daemon / MCP) ----------------------------------------------------
-
-  claimable(types: string[], group?: string) {
-    return this.group(group).claimable(types);
-  }
-  claimExternal(taskId: string, types: string[], group?: string): Promise<ExternalClaim> {
-    return this.group(group).claimExternal(taskId, types);
-  }
-  dropExternal(taskId: string, group?: string) {
-    return this.group(group).dropExternal(taskId);
-  }
-  heartbeatExternal(taskId: string, group?: string) {
-    return this.group(group).heartbeatExternal(taskId);
-  }
-  submitExternal(taskId: string, result: HandlerResult, group?: string) {
-    return this.group(group).submitExternal(taskId, result);
-  }
-  failExternal(taskId: string, error: string, group?: string) {
-    return this.group(group).failExternal(taskId, error);
-  }
-  releaseExternal(taskId: string, group?: string) {
-    return this.group(group).releaseExternal(taskId);
-  }
-
-  // ---- inbox-style items -----------------------------------------------------------------
 
   /**
-   * Handle one inbox item: a task, a plan ({ plan_id, waves }), a grant ({ grant: [...] }),
-   * { open_group }, { close_group }, { accept: { solicitation, applicant } }, or any of these
-   * wrapped as { group: "<working group id>", ... }.
+   * Open a colony from its details: connect to its nodes, sync its log, and resolve with its state
+   * once the genesis has arrived. Opening the colony this node already holds changes nothing.
    */
-  async handle(def: any): Promise<string> {
-    if (def && typeof def === 'object') {
-      if (def.open_group) return this.openWorkingGroup(def.open_group);
-      if (def.close_group) return this.closeWorkingGroup(def.close_group);
-      if (def.accept && def.accept.solicitation) return this.acceptApplicant(def.accept);
-      if (def.group) {
-        const w = this.working.get(String(def.group));
-        if (!w || w.role !== 'owner') throw new Error(`no open working group "${def.group}" owned by this node`);
-        const { group: _g, ...rest } = def;
-        return this.handleIn(w.rt, rest);
+  async open(details: string | ColonyDetails, { timeoutMs = OPEN_TIMEOUT_MS }: OpenOptions = {}): Promise<ColonyView> {
+    return this.serial(async () => {
+      const d = parseColonyDetails(typeof details === 'string' ? details : formatColonyDetails(details));
+      this.dataDir.assertCanHold(d.address);
+      if (this.held) return colonyView(await this.held.log.refresh(), this.held.file);
+      const deadline = Date.now() + timeoutMs;
+      const peer = await this.startPeer(d.networkKey ?? null, d.bootstrap);
+      let log: ColonyLog | null = null;
+      try {
+        const cipher = d.password ? new ColonyCipher(d.password) : null;
+        log = await ColonyLog.open(peer, d.address, { cipher, timeoutMs });
+        if (log.founder !== d.founder)
+          throw new BitbreakError('bad_request', "the details name another founder than the colony's log does", {
+            rule: 'invalid-details',
+          });
+        if (!(await log.ready(Math.max(1000, deadline - Date.now()))))
+          throw new BitbreakError(
+            'block_not_found',
+            `no node of the colony sent its entries within ${timeoutMs} ms: check that a member's node is online`,
+            { rule: 'colony-unreachable' },
+          );
+        const file: ColonyFile = {
+          address: log.address,
+          name: log.state.genesis!.name,
+          founder: log.founder,
+          private: d.networkKey !== undefined,
+          encrypted: d.password !== undefined,
+          bootstrap: d.bootstrap,
+        };
+        const secret: ColonySecret = {};
+        if (d.networkKey) secret.networkKey = d.networkKey;
+        if (d.password) secret.password = d.password;
+        this.dataDir.save(file, secret);
+        this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
+        this.logger.info(`🟢 opened colony "${file.name}" at ${log.address}`);
+        return colonyView(log.state, file);
+      } catch (err) {
+        await log?.close();
+        await stopPeer(peer);
+        throw err;
       }
-    }
-    return this.handleIn(this.root, def);
-  }
-
-  private async handleIn(rt: GroupRuntime, def: any): Promise<string> {
-    const pre = rt.cfg.label ? `[${rt.cfg.label}] ` : '';
-    if (def && typeof def === 'object' && ('grant' in def || 'revoke' in def)) {
-      if ('revoke' in def) {
-        throw new Error(
-          'revoking write access is not supported: OrbitDB re-checks old entries against the current list, so revoking a ' +
-            'writer who already wrote breaks sync for the whole group. Create a new group instead.',
-        );
-      }
-      const ids = Array.isArray(def.grant) ? def.grant : [def.grant];
-      await rt.grant(ids);
-      return `${pre}🔑 granted write access to ${ids.map(shortId).join(', ')}`;
-    }
-    if (def && typeof def === 'object' && 'waves' in def) {
-      const p = await rt.postPlan(def);
-      return `${pre}🗺️  queued plan ${p.plan_id}`;
-    }
-    const t = await rt.post(def);
-    return `${pre}📥 queued task ${t.task_id}`;
-  }
-
-  // ---- working groups --------------------------------------------------------------------
-
-  private registryFile() {
-    return path.join(this.opts.dataDir, 'groups.json');
-  }
-  private loadRegistry() {
-    try {
-      this.registry = JSON.parse(fs.readFileSync(this.registryFile(), 'utf8'));
-    } catch {
-      this.registry = { groups: {} };
-    }
-  }
-  private saveRegistry() {
-    fs.mkdirSync(this.opts.dataDir, { recursive: true });
-    fs.writeFileSync(this.registryFile(), JSON.stringify(this.registry, null, 2), { mode: 0o600 });
-  }
-
-  private async attachWorking(spec: WorkingGroupSpec, role: 'owner' | 'member'): Promise<Working> {
-    let p = this.peer;
-    let ownPeer: Peer | null = null;
-    if (spec.network === 'private') {
-      // A swarm key applies to a whole libp2p node, so a private working group needs its own.
-      ownPeer = await createPeer({
-        dataDir: path.join(this.opts.dataDir, 'groups', spec.id),
-        network: {
-          ...this.opts.network,
-          mode: 'private',
-          swarmKey: spec.swarm_key,
-          mdns: false,
-          bootstrap: role === 'member' ? spec.bootstrap || [] : [],
-          tcpPort: 0,
-          wsPort: 0,
-        },
-        logger: this.logger,
-      });
-      p = ownPeer;
-    } else if (role === 'member') {
-      for (const a of spec.bootstrap || []) {
-        try {
-          await this.peer.ipfs.libp2p.dial(multiaddr(a));
-        } catch {}
-      }
-    }
-    const db = await openGroupDb(p, {
-      group: spec.name,
-      writeAccess: spec.write_access,
-      admins: spec.admins || [],
-      encryptionPassword: spec.password || '',
     });
-    if (spec.address && db.address !== spec.address) {
-      this.logger.warn(
-        `⚠️  [wg:${spec.id}] opened ${db.address} but the invite names ${spec.address}; the invite may be stale`,
-      );
-    }
-    const rt = new GroupRuntime(this.groupCtx(), p, db, {
-      group: spec.name,
-      encryptionPassword: spec.password || '',
-      label: `wg:${spec.id}`,
-      postsWork: role === 'owner',
-      executes: true,
-      trustOwner: role === 'member' ? spec.admins?.[0] || null : null,
+  }
+
+  /**
+   * Invite a key: as a founding member while the colony is founding, and as a member once it is
+   * active. Returns the invitation, and the colony details to pass to the key's operator.
+   */
+  async invite(key: Key): Promise<{ invitation: Hash; details: string }> {
+    const invitation = await this.writer().write((st) => ({
+      kind: 'member.invite',
+      body: { key, as: st.colony === 'founding' ? 'founding' : 'member' },
+    }));
+    return { invitation, details: this.details() };
+  }
+
+  /**
+   * Join with this key's invitation. Once the colony is active, the join accepts the charter in
+   * force. `name` is how the member shows to others.
+   */
+  async join({ name }: { name?: string } = {}): Promise<Hash> {
+    return this.writer().write((st) => {
+      if (isActiveMember(st, this.key))
+        throw new BitbreakError('wrong_state', 'this key is already a member', { rule: 'already-member' });
+      // The earliest invitation it can join with, else its last one, so the guard says why it can't.
+      const mine = [...st.invitations.values()].filter((i) => i.key === this.key);
+      const inv = usableInvitation(st, this.key) ?? mine.at(-1);
+      if (!inv) throw new BitbreakError('not_allowed', 'no member has invited this key', { rule: 'not-invited' });
+      return { kind: 'member.join', refs: joinRefs(st, inv.hash), body: name === undefined ? {} : { name } };
     });
-    await rt.init();
-    const w: Working = { rt, spec, role, ownPeer, addrs: () => addressesOf(p) };
-    this.working.set(spec.id, w);
-    return w;
   }
 
-  private inviteFor(w: Working): Invite {
-    return {
-      kind: 'poc-invite',
-      v: 1,
-      ...w.spec,
-      address: w.rt.db.address,
-      swarm_key: w.spec.swarm_key || '',
-      password: w.spec.password || '',
-      bootstrap: w.addrs(),
-      parent: this.opts.group,
-      owner: this.myId,
-    };
+  /** Stop being a member. */
+  async leave(): Promise<Hash> {
+    return this.writer().write({ kind: 'member.leave' });
   }
 
-  /** Open a short-lived working group. Returns a line describing it; the invite is written to <dataDir>/invites. */
-  async openWorkingGroup(cmd: OpenWorkingGroupOptions = {}): Promise<string> {
-    const id = String(cmd.id || `wg-${randomHex(3)}`);
-    if (!/^[\w.-]{1,64}$/.test(id))
-      throw new Error(`working group id "${id}" must be 1-64 letters, digits, ".", "_" or "-"`);
-    if (this.registry.groups[id])
-      throw new Error(`working group "${id}" already exists (${this.registry.groups[id].status}); use a new id`);
-    const network = cmd.network === 'private' ? 'private' : 'public';
-    const spec: WorkingGroupSpec = {
-      id,
-      name: `wg-${this.opts.group}-${id}-${randomHex(4)}`,
-      network,
-      // Private: the swarm key is the membership, so writing is open inside the network.
-      write_access: network === 'private' ? 'open' : 'admin',
-      admins: network === 'private' ? [] : [this.peer.orbitdb.identity.id],
-      swarm_key: network === 'private' ? randomHex(32) : '',
-      password: network === 'private' ? randomHex(16) : cmd.password || '',
-      auto_close: Boolean(cmd.auto_close),
-      include_log: Boolean(cmd.include_log),
-      purpose: cmd.purpose || '',
-    };
-    const w = await this.attachWorking(spec, 'owner');
-    this.registry.groups[id] = {
-      spec: { ...spec, address: w.rt.db.address },
-      role: 'owner',
-      status: 'open',
-      opened_at: Date.now(),
-    };
-    this.saveRegistry();
-    await this.root.append({
-      type: 'group_opened',
-      group_id: id,
-      address: w.rt.db.address,
-      network,
-      purpose: spec.purpose,
-      by: this.myId,
-      ts: Date.now(),
-    });
-    const inviteDir = path.join(this.opts.dataDir, 'invites');
-    fs.mkdirSync(inviteDir, { recursive: true });
-    const inviteFile = path.join(inviteDir, `${id}.json`);
-    fs.writeFileSync(inviteFile, JSON.stringify(this.inviteFor(w), null, 2), { mode: 0o600 });
-    let line = `🏗️  opened ${network} working group ${id} | ${w.rt.db.address} | out-of-band invite: ${inviteFile}`;
-    if (cmd.solicit) line += `\n${await this.postSolicitation(id, cmd.solicit)}`;
-    return line;
-  }
+  // ---- documents ----------------------------------------------------------------------------------
+  // A proposal carries its version's whole text, and OrbitDB keeps every entry it adds to the log on
+  // this node's storage, pinned. So the text of every version, in force, waiting or decided, is read
+  // from this node alone, also after a restart with no other node online (6.11).
 
-  /** The invite for a working group this node owns. Contains its keys: share it only with members. */
-  invite(id: string): Invite {
-    const w = this.working.get(id);
-    if (!w || w.role !== 'owner') throw new Error(`no open working group "${id}" owned by this node`);
-    return this.inviteFor(w);
-  }
-
-  private async copyResultsUp(w: Working) {
-    const out: Array<{ task_id: string; status: string; result_cid?: string }> = [];
-    for (const task of w.rt.state.values()) {
-      if (task.status !== 'acknowledged') {
-        out.push({ task_id: task.task_id, status: task.status });
-        continue;
-      }
-      const rec = await loadResult(w.rt.ipfs, task, { password: w.rt.password });
-      const art = await fetchArtifact(w.rt.ipfs, rec, task.delivery, { password: w.rt.password });
-      const copy = {
-        task_id: task.task_id,
-        from_group: w.spec.id,
-        output: art.ok ? (art.text ?? null) : null,
-        output_base64: art.ok && art.text == null && art.bytes ? Buffer.from(art.bytes).toString('base64') : undefined,
-        content_type: art.contentType,
-        summary: rec.summary || null,
-        model: rec.model || null,
-        finish_reason: rec.finish_reason || null,
-        usage: rec.usage || null,
-        source_result_cid: task.result_cid,
-        worker_id: task.worker_id || null,
+  /**
+   * Propose a version of a document. `replaces` defaults to the version in force, which a new
+   * version must replace; `null` proposes a first version. A closure carries its `reason`.
+   */
+  async propose({ kind, text, replaces, reason }: ProposeOptions): Promise<Hash> {
+    return this.writer().write((st) => {
+      const old = replaces === undefined ? (st.documents.get(kind)?.inForce ?? null) : replaces;
+      const refs: Record<string, Hash> = old ? { replaces: old } : {};
+      return {
+        kind: 'doc.propose',
+        refs,
+        body: { doc: kind, text, sha256: typeof text === 'string' ? sha256Hex(text) : undefined, reason },
       };
-      const cid = await putRecord(this.peer.ipfs, JSON.parse(JSON.stringify(copy)), {
-        password: this.opts.encryptionPassword,
-      });
-      await pin(this.peer.ipfs, cid).catch(() => {});
-      out.push({ task_id: task.task_id, status: 'acknowledged', result_cid: cid });
-    }
-    return out;
-  }
-
-  async closeWorkingGroup(cmd: { id: string; include_log?: boolean }): Promise<string> {
-    const id = String(cmd.id || '');
-    const w = this.working.get(id);
-    if (!w || w.role !== 'owner') throw new Error(`no open working group "${id}" owned by this node`);
-    const results = await this.copyResultsUp(w);
-    await w.rt.append({ type: 'group_closed', group_id: id, by: this.myId, ts: Date.now() });
-    const heads = (await w.rt.db.log.heads()).map((e: any) => e.hash);
-    let log_cid: string | undefined;
-    if (cmd.include_log) {
-      const entries = (await w.rt.db.all()).map((e: any) => ({ hash: e.hash, value: e.value }));
-      log_cid = await putRecord(
-        this.peer.ipfs,
-        { group_id: id, address: w.rt.db.address, heads, entries },
-        { password: this.opts.encryptionPassword },
-      );
-      await pin(this.peer.ipfs, log_cid).catch(() => {});
-    }
-    await this.root.append({
-      type: 'group_closed',
-      group_id: id,
-      address: w.rt.db.address,
-      heads,
-      results,
-      ...(log_cid ? { log_cid } : {}),
-      by: this.myId,
-      ts: Date.now(),
     });
-    if (this.channel) {
-      for (const sol of this.channel.state.values()) {
-        if (sol.group_id === id && sol.by === this.myId && !sol.closed)
-          await this.channelAppend({ type: 'solicitation_closed', sol_id: sol.sol_id, ts: Date.now() });
-      }
-    }
-    await new Promise((r) => setTimeout(r, 1500));
-    await this.retire(id, 'closed');
-    const acked = results.filter((r) => r.status === 'acknowledged').length;
-    return `🔒 closed working group ${id} | ${acked}/${results.length} accepted result(s) copied to "${this.opts.group}"${log_cid ? ` | log ${log_cid}` : ''}`;
   }
 
-  private async retire(id: string, status: string) {
-    const w = this.working.get(id);
-    if (!w) return;
-    this.working.delete(id);
-    await w.rt.close();
-    if (w.ownPeer) await stopPeer(w.ownPeer).catch(() => {});
-    if (this.registry.groups[id]) {
-      this.registry.groups[id].status = status;
-      this.registry.groups[id].closed_at = Date.now();
-      this.saveRegistry();
-    }
-  }
-
-  /** Join a working group from an invite. Returns null when already joined. */
-  async joinWorkingGroup(invite: Invite, how = 'invite'): Promise<string | null> {
-    if (!invite || invite.kind !== 'poc-invite' || !invite.id || !invite.name)
-      throw new Error('not a working-group invite');
-    const known = this.registry.groups[invite.id];
-    if (known && known.spec?.name === invite.name) return null;
-    const w = await this.attachWorking({ ...invite }, 'member');
-    this.registry.groups[invite.id] = { spec: { ...invite }, role: 'member', status: 'open', joined_at: Date.now() };
-    this.saveRegistry();
-    const a = w.rt.access;
-    return `🤝 joined working group ${invite.id} (${how}) | ${invite.network} | write identity ${shortId(a.me)}: ${a.canWrite ? 'can write' : 'waiting for a grant'}`;
-  }
-
-  workingGroups() {
-    return [...this.working.values()].map((w) => ({
-      id: w.spec.id,
-      role: w.role,
-      network: w.spec.network,
-      address: w.rt.db.address,
+  /** Sign a version, which also signs the SHA-256 of its text. */
+  async sign(version: Hash): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'doc.sign',
+      refs: { version },
+      body: { sha256: versionOf(st, version).sha256 },
     }));
   }
 
-  private async lifecycleTick() {
-    for (const [id, w] of [...this.working]) {
-      const st = w.rt.state;
-      if (w.role === 'member') {
-        if (st.groups.get(id)?.closed) {
-          await this.retire(id, 'left');
-          this.logger.info(`👋 left working group ${id}: closed by its orchestrator`);
-        }
-        continue;
-      }
-      if (!w.spec.auto_close || this.closing.has(id)) continue;
-      const tasks = [...st.values()];
-      if (!tasks.length) continue;
-      const settled = (t: TaskState) =>
-        t.status === 'acknowledged' || t.status === 'rejected' || isStuck(t, this.opts.maxAttempts);
-      const plansDone = [...st.plans.values()].every(
-        (p) => p.completed || nextPlanAction(p, st, { maxAttempts: this.opts.maxAttempts }).action === 'blocked',
-      );
-      if (tasks.every(settled) && plansDone) {
-        this.closing.add(id);
-        try {
-          this.logger.info(await this.closeWorkingGroup({ id, include_log: w.spec.include_log }));
-        } catch (e: any) {
-          this.logger.error(`could not auto-close working group ${id}: ${e.message}`);
-        } finally {
-          this.closing.delete(id);
-        }
-      }
-    }
+  /** Decline a version, with a reason. */
+  async decline(version: Hash, reason: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'doc.decline',
+      refs: { version },
+      body: { sha256: versionOf(st, version).sha256, reason },
+    }));
   }
 
-  // ---- channel ---------------------------------------------------------------------------
+  // ---- tasks ----------------------------------------------------------------------------------------
 
-  private async channelAppend(evt: any) {
-    await this.channel!.db.add(JSON.parse(JSON.stringify(evt)));
-    this.announceSoon(this.channel!.db);
-    await this.channelRefresh();
+  /**
+   * Post a task. Returns its id. The node names the charter in force, which the task runs under.
+   * `accept` registers an acceptance function for the task's deliveries.
+   */
+  async post(task: TaskSpec, { accept }: PostOptions = {}): Promise<Hash> {
+    if (accept !== undefined && typeof accept !== 'function')
+      throw new BitbreakError('bad_request', 'accept is an acceptance function', { rule: 'invalid-options' });
+    const id = await this.writer().write((st) => this.postDraft(st, task));
+    if (accept) this.judging.forTask(id, accept);
+    return id;
   }
 
-  private async channelRefresh() {
-    const sols = new Map<string, any>();
-    const get = (id: string) => {
-      if (!sols.has(id)) sols.set(id, { sol_id: id, applications: [], invitations: [], closed: false });
-      return sols.get(id);
-    };
-    for (const e of await this.channel!.db.all()) {
-      const v = parseLogEntry(e);
-      if (!v?.sol_id) continue;
-      const s = get(v.sol_id);
-      if (v.type === 'solicitation' && !s.by)
-        Object.assign(s, v, { applications: s.applications, invitations: s.invitations, closed: s.closed });
-      else if (v.type === 'application' && !s.applications.some((a: any) => a.write_identity === v.write_identity))
-        s.applications.push(v);
-      else if (v.type === 'invitation') s.invitations.push(v);
-      else if (v.type === 'solicitation_closed') s.closed = true;
-    }
-    this.channel!.state = sols;
+  /** Claim a task under a lease, which uses one of its attempts. Returns the claim's id. */
+  async claim(task: TaskRef, { leaseMs = DEFAULT_LEASE_MS }: { leaseMs?: number } = {}): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.claim',
+      refs: { task: taskOf(st, task).id },
+      body: { lease_ms: leaseMs },
+    }));
   }
 
-  solicitations() {
-    return [...(this.channel?.state.values() || [])];
+  /** Renew a claim's lease, by default for as long as it was last renewed. */
+  async renew(claim: Hash, { leaseMs }: { leaseMs?: number } = {}): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.renew',
+      refs: { claim },
+      body: { lease_ms: leaseMs ?? claimInfo(st, claim).c.lastRenewal.leaseMs },
+    }));
   }
 
-  private async postSolicitation(groupId: string, solicit: NonNullable<OpenWorkingGroupOptions['solicit']>) {
-    if (!this.channel) throw new Error('"solicit" needs a channel: set the channel option');
-    const evt = {
-      type: 'solicitation',
-      sol_id: `${groupId}-${randomHex(3)}`,
-      group_id: groupId,
-      title: solicit.title || groupId,
-      description: solicit.description || '',
-      worker_types: Array.isArray(solicit.worker_types) ? solicit.worker_types : [],
-      max_workers: Number.isInteger(solicit.max_workers) && solicit.max_workers! > 0 ? solicit.max_workers : 1,
-      accept: solicit.accept === 'manual' ? 'manual' : 'auto',
-      by: this.myId,
-      enc_pub: this.enc.publicKey,
-      ts: Date.now(),
-    };
-    await this.channelAppend(evt);
-    return `📣 solicitation ${evt.sol_id} posted to channel ${this.opts.channel!.name} (${evt.max_workers} worker(s), ${evt.accept} accept)`;
+  /** Give a claimed task back without using the attempt. */
+  async release(claim: Hash): Promise<Hash> {
+    return this.writer().write({ kind: 'task.release', refs: { claim } });
   }
 
-  private async admit(sol: any, app: any) {
-    const key = `${sol.sol_id}:${app.write_identity}`;
-    if (this.admitting.has(key)) return;
-    this.admitting.add(key);
-    try {
-      const w = this.working.get(sol.group_id);
-      if (!w) throw new Error(`working group ${sol.group_id} is not open`);
-      if (w.spec.write_access === 'admin') await w.rt.grant([app.write_identity]);
-      const sealed = seal(this.inviteFor(w), app.enc_pub);
-      await this.channelAppend({
-        type: 'invitation',
-        sol_id: sol.sol_id,
-        to: app.write_identity,
-        sealed,
-        ts: Date.now(),
+  /** Give up a claimed task with a reason, which uses the attempt. */
+  async fail(claim: Hash, reason: string): Promise<Hash> {
+    return this.writer().write({ kind: 'task.fail', refs: { claim }, body: { reason } });
+  }
+
+  /**
+   * Deliver a result on a claim. The node stores the result first, as a result record that holds
+   * short text inline or names a separate block, and keeps it; then it appends the delivery, which
+   * names the record. Returns the delivery's id.
+   */
+  async deliver(claim: Hash, output: string | Uint8Array | HandlerResult): Promise<Hash> {
+    const h = this.need();
+    const r: HandlerResult = typeof output === 'string' || output instanceof Uint8Array ? { output } : output;
+    if (typeof r?.output !== 'string' && !(r?.output instanceof Uint8Array))
+      throw new BitbreakError('bad_request', 'a delivery needs its output, as text or bytes', {
+        rule: 'schema:output',
       });
-      this.logger.info(
-        `✉️  admitted ${shortId(app.applicant)} to working group ${sol.group_id} (solicitation ${sol.sol_id})`,
-      );
-    } finally {
-      this.admitting.delete(key);
-    }
+    const out = toOutput(r.output, r.contentType);
+    const draft = (result: string): Draft => ({
+      kind: 'task.deliver',
+      refs: { claim },
+      body: { result, content_type: out.contentType, bytes: out.bytes.length },
+    });
+    // Refuse before storing anything when this member can't deliver on the claim.
+    const { t } = claimInfo(await h.writer.check(draft('pending')), claim);
+    const stored = await storeOutput({ label: t.label }, out, {
+      ipfs: h.peer.ipfs,
+      cipher: h.cipher,
+      inlineMaxBytes: INLINE_MAX_BYTES,
+      outputDir: path.join(this.dataDir.path, 'output'),
+      warn: (m) => this.logger.warn(`⚠️  ${m}`),
+    });
+    const record: ResultRecord = {
+      task: t.id,
+      label: t.label,
+      worker: this.key,
+      worker_type: t.workerType,
+      ...(stored.method === 'inline' && out.text !== null ? { output: out.text } : {}),
+      content_type: out.contentType,
+      delivery: stored,
+      model: r.model,
+      finish_reason: r.finishReason,
+      usage: r.usage,
+      meta: r.meta,
+      completed_at: Date.now(),
+    };
+    const cid = await putRecord(h.peer.ipfs, record, { cipher: h.cipher });
+    await this.keep([cid]);
+    return h.writer.write(draft(cid));
   }
 
-  async acceptApplicant(cmd: { solicitation: string; applicant: string }) {
-    if (!this.channel) throw new Error('no channel configured');
-    await this.channelRefresh();
-    const sol = this.channel.state.get(String(cmd.solicitation || ''));
-    if (!sol || sol.by !== this.myId) throw new Error(`no solicitation "${cmd.solicitation}" posted by this node`);
-    const app = sol.applications.find((a: any) => a.write_identity === cmd.applicant || a.applicant === cmd.applicant);
-    if (!app) throw new Error(`no application from "${cmd.applicant}" on ${sol.sol_id}`);
-    await this.admit(sol, app);
-    return `✅ accepted ${shortId(app.applicant)} on ${sol.sol_id}`;
+  /**
+   * Give the verdict on a delivery: `accept`, `send-back` or `reject`, with an optional note. The
+   * node fetches the result, runs the task's checks on it and records their results in the
+   * verdict, and refuses to accept a delivery that fails them. It keeps the blocks it accepts.
+   */
+  async judge(delivery: Hash, { verdict, note, timeoutMs = BLOCK_TIMEOUT_MS }: JudgeOptions): Promise<Hash> {
+    // Refuse before fetching anything when this member can't judge the delivery.
+    await this.writer().check(verdictDraft(delivery, verdict, note, []));
+    return this.giveVerdict(await this.review(delivery, timeoutMs), verdict, note);
   }
 
-  private channelTicking = false;
-  private async channelTick() {
-    if (!this.channel || this.stopped || this.channelTicking) return;
-    this.channelTicking = true;
-    try {
-      await this.channelTickOnce();
-    } finally {
-      this.channelTicking = false;
-    }
+  /** Take back a task this member posted, before it is settled. */
+  async withdraw(task: TaskRef, reason?: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: 'task.withdraw',
+      refs: { task: taskOf(st, task).id },
+      body: { reason },
+    }));
   }
 
-  private async channelTickOnce() {
-    await this.channelRefresh();
-    const meWrite = this.peer.orbitdb.identity.id;
-    const myTypes = this.types();
-    for (const sol of this.channel!.state.values()) {
-      if (!sol.by) continue;
-      if (sol.by === this.myId) {
-        if (sol.closed) continue;
-        const invited = new Set(sol.invitations.map((i: any) => i.to));
-        if (sol.accept === 'auto') {
-          for (const app of sol.applications) {
-            if (invited.size >= sol.max_workers) break;
-            if (invited.has(app.write_identity)) continue;
-            await this.admit(sol, app);
-            invited.add(app.write_identity);
-          }
-        }
-        if (invited.size >= sol.max_workers) {
-          await this.channelAppend({ type: 'solicitation_closed', sol_id: sol.sol_id, ts: Date.now() });
-          this.logger.info(`📪 solicitation ${sol.sol_id} filled (${invited.size}/${sol.max_workers})`);
-        }
-        continue;
-      }
-      if (!myTypes.length) continue;
-      for (const inv of sol.invitations) {
-        if (inv.to !== meWrite || this.opening.has(sol.sol_id)) continue;
-        if (this.registry.groups[sol.group_id]) continue;
-        this.opening.add(sol.sol_id);
-        try {
-          const line = await this.joinWorkingGroup(
-            unseal(inv.sealed, this.enc.privateKey),
-            `invited via ${sol.sol_id}`,
-          );
-          if (line) this.logger.info(line);
-        } catch (e: any) {
-          this.logger.error(`could not open invitation on ${sol.sol_id}: ${e.message}`);
-        } finally {
-          this.opening.delete(sol.sol_id);
-        }
-      }
-      if (!this.opts.channel!.autoApply || sol.closed || this.applied.has(sol.sol_id)) continue;
-      if (sol.applications.some((a: any) => a.write_identity === meWrite)) {
-        this.applied.add(sol.sol_id);
-        continue;
-      }
-      const wants: string[] = sol.worker_types || [];
-      if (wants.length && !wants.some((t) => myTypes.includes(t))) continue;
-      this.applied.add(sol.sol_id);
-      await this.channelAppend({
-        type: 'application',
-        sol_id: sol.sol_id,
-        applicant: this.myId,
-        write_identity: meWrite,
-        enc_pub: this.enc.publicKey,
-        worker_types: myTypes,
-        ts: Date.now(),
+  // ---- plans ----------------------------------------------------------------------------------------
+
+  /**
+   * Post tasks under a plan name. Tasks may name each other as inputs by label. The node checks
+   * every task as the Writer does, each against the state the tasks before it make, before it posts
+   * any, so a mistake in one posts none; then it posts them in dependency order. Returns each
+   * label's task id.
+   */
+  async postPlan({ name, tasks }: { name: string; tasks: TaskSpec[] }): Promise<PostedPlan> {
+    const writer = this.writer();
+    const order = planOrder(tasks);
+    // planOrder puts each task after the call's tasks it names as inputs by label, so an input finds
+    // its task among this member's: posted already, or in the check, already applied.
+    const drafts = order.map((spec) => (st: ColonyState) => this.postDraft(st, { ...spec, plan: name }));
+    const hashes = await writer.writeAll(drafts);
+    return { plan: name, tasks: Object.fromEntries(order.map((t, i) => [t.label, hashes[i]])) };
+  }
+
+  /** Add a task to one of this member's open plans. Its inputs may name the plan's tasks by label. */
+  async addToPlan(name: string, task: TaskSpec): Promise<Hash> {
+    return this.writer().write((st) => {
+      if (!st.plans.has(planKey(this.key, name)))
+        throw new BitbreakError('invalid_reference', `this member has no plan named "${name}"`, {
+          rule: 'unknown-plan',
+        });
+      return this.postDraft(st, { ...task, plan: name });
+    });
+  }
+
+  /** Close one of this member's plans with a plan-closed record that names its tasks. */
+  async closePlan(name: string): Promise<Hash> {
+    return this.writer().write((st) => ({
+      kind: PLAN_CLOSED,
+      refs: { tasks: st.plans.get(planKey(this.key, name))?.tasks ?? [] },
+      body: { plan: name },
+    }));
+  }
+
+  // ---- records and blocks ---------------------------------------------------------------------------
+
+  /** Write a record of a colony kind, `rec:<namespace>/<name>`, optionally addressed and naming earlier entries. */
+  async record(kind: string, content: Record<string, unknown>, { to, refs }: RecordOptions = {}): Promise<Hash> {
+    if (typeof kind !== 'string' || !isRecordKind(kind))
+      throw new BitbreakError('bad_request', `"${kind}" is not a record kind: name it rec:<namespace>/<name>`, {
+        rule: 'schema:unknown-kind',
       });
-      this.logger.info(`🙋 applied to solicitation ${sol.sol_id}: ${sol.title}`);
+    return this.writer().write({ kind, refs: refs ?? {}, to, body: content });
+  }
+
+  /** Store bytes as a block, encrypted when the colony has a password, and keep it. Returns its CID. */
+  async putBlock(bytes: Uint8Array | string): Promise<string> {
+    const h = this.need();
+    if (typeof bytes !== 'string' && !(bytes instanceof Uint8Array))
+      throw new BitbreakError('bad_request', 'a block holds bytes or text', { rule: 'schema:block' });
+    const cid = await putBytes(h.peer.ipfs, bytes, { cipher: h.cipher });
+    await this.keep([cid]);
+    return cid;
+  }
+
+  /**
+   * Fetch a block by its CID, from this node or another, checked against the CID and decrypted
+   * when the colony has a password. Fails with `block_not_found` after `timeoutMs`, 15 s by default.
+   */
+  async getBlock(cid: string, { timeoutMs = BLOCK_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<Uint8Array> {
+    const h = this.need();
+    return getBytes(h.peer.ipfs, cid, { cipher: h.cipher, timeoutMs });
+  }
+
+  // ---- reading ------------------------------------------------------------------------------------
+  // Views are computed from the state replayed from every entry the node holds, and show only valid
+  // entries, except invalid(). The node's clock enters only where leases are judged.
+
+  /** The colony: its state, the charter and the other documents, members and roles. */
+  async colony(): Promise<ColonyView> {
+    const h = this.need();
+    return colonyView(await h.log.refresh(), h.file);
+  }
+
+  /** A task with its contract, claims, deliveries and verdicts, by its id or `<poster key>/<label>`; null when there is none. */
+  async task(ref: TaskRef): Promise<TaskView | null> {
+    const t = findTask(await this.state(), ref);
+    return t ? taskView(t, Date.now()) : null;
+  }
+
+  /** The tasks a query selects, in the order they were posted. */
+  async tasks(query: TaskQuery = {}): Promise<TaskView[]> {
+    return listTasks(await this.state(), query, Date.now());
+  }
+
+  /**
+   * The tasks this member can claim now, of the given worker types or of any type. A task whose
+   * claims' leases have all lapsed by this node's clock, with a grace of 30 s, is claimable again.
+   */
+  async claimable(types?: string[]): Promise<TaskView[]> {
+    return claimableTasks(await this.state(), this.key, types, Date.now());
+  }
+
+  /** Each plan with its progress, completion and stuck tasks. */
+  async plans(): Promise<PlanView[]> {
+    return planViews(await this.state());
+  }
+
+  /**
+   * A task's accepted result: its output, fetched from this node or another, and its result
+   * record. With `delivery`, that delivery's result instead, accepted or not, as a judge reads it.
+   */
+  async result(task: TaskRef, { delivery, timeoutMs = BLOCK_TIMEOUT_MS }: ResultOptions = {}): Promise<Result> {
+    const h = this.need();
+    const t = findTask(await h.log.refresh(), task);
+    if (!t)
+      throw new BitbreakError('not_found', `${JSON.stringify(task)} is not a task in this colony`, {
+        rule: 'unknown-task',
+      });
+    let d: DeliveryInfo | undefined;
+    if (delivery !== undefined) {
+      d = t.deliveries.find((x) => x.id === delivery);
+      if (!d)
+        throw new BitbreakError('not_found', `${delivery} is not a delivery of the task`, { rule: 'unknown-delivery' });
+    } else {
+      d = t.deliveries.find((x) => x.verdict?.verdict === 'accept');
+      if (!d) throw new BitbreakError('wrong_state', `the task is ${t.state}, not accepted`, { rule: 'not-accepted' });
+    }
+    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    if (!artifact.ok)
+      throw new BitbreakError('block_not_found', `the result of ${t.label} can't be read: ${artifact.error}`, {
+        rule: 'block-not-found',
+      });
+    return toResult(t, d, record, artifact);
+  }
+
+  /**
+   * What needs a member, this node's by default: tasks addressed to it or its roles that it can
+   * claim, deliveries waiting for its verdict, versions waiting for its signature, and its invitation.
+   */
+  async needs(key: Key = this.key): Promise<NeedsView> {
+    return needsView(await this.state(), key, Date.now());
+  }
+
+  /**
+   * The valid entries that match a filter or a named filter, in log order. `addressed-to-me` and
+   * `verdicts-i-owe` select the entries of what is in this member's needs() now.
+   */
+  async entries(filter?: EntryFilter | NamedFilter): Promise<EntryView[]> {
+    const f = toFilter(filter);
+    return entriesView(await this.state(), f, this.key, Date.now());
+  }
+
+  /** The entries Replay found invalid, each with the rule it broke. */
+  async invalid(): Promise<InvalidEntry[]> {
+    return invalidView(await this.state());
+  }
+
+  /** The node's versions, its colony, how many of the colony's nodes it syncs with, and when it last received entries. */
+  async status(): Promise<NodeStatus> {
+    if (this.stopped) throw new Error('the node has stopped');
+    const base = { key: this.key, sdk: SDK_VERSION, protocol: PROTOCOL };
+    const h = this.held;
+    if (!h) return { ...base, colony: null, peers: 0, lastUpdate: null, entries: 0, invalid: 0, addresses: [] };
+    const st = await h.log.refresh();
+    const { peers, lastUpdate } = h.log.status();
+    return {
+      ...base,
+      colony: {
+        address: h.file.address,
+        name: h.file.name,
+        state: st.colony,
+        private: h.file.private,
+        encrypted: h.file.encrypted,
+      },
+      peers,
+      lastUpdate,
+      entries: h.log.size,
+      invalid: st.invalid.length,
+      addresses: addressesOf(h.peer),
+    };
+  }
+
+  /**
+   * Follow the colony's valid entries from a cursor, with a filter: first those the cursor's heads
+   * don't reach, in log order, then new ones as they arrive, also when they belong earlier in the
+   * log's order. With `addressed-to-me` or `verdicts-i-owe`, the feed returns each item of this
+   * member's needs() when it comes into them and the cursor doesn't hold it: also after the member
+   * joins, after a new charter gives it a role, or when a delivery becomes current. Each item
+   * carries the cursor to resume from after it. `wait: false` ends the feed once the caller has
+   * every matching entry; `signal` ends it when it aborts, as does stopping the node.
+   */
+  async *follow(opts: FollowOptions = {}): AsyncGenerator<FollowItem> {
+    yield* followLog(this.need().log, this.key, opts);
+  }
+
+  /** The ontology this SDK implements, and the version the colony's genesis names. */
+  ontology(): OntologyView {
+    return { text: ontologyText(), sha256: ONTOLOGY_SHA256, colony: this.held?.log.state.genesis?.ontology ?? null };
+  }
+
+  // ---- work and verdicts the node runs on its own -----------------------------------------------
+
+  /**
+   * Serve worker types with a handler. On every update of the log, and every `scanMs` for leases
+   * that lapsed, the node claims the claimable tasks of those types that members it trusts posted,
+   * up to `concurrency` at once, and renews each claim every third of its lease while the handler
+   * runs. The handler gets the task, the accepted results of its inputs and the last failure or
+   * send-back reason; the node delivers its result, or fails the task with its error. The handler's
+   * signal aborts when the task settles, another delivery becomes current, the claim can no longer be
+   * renewed, or serving stops; the node then gives the task back where the claim still allows it.
+   * Callable before the node holds a colony. Returns a handle whose stop() ends serving.
+   */
+  work(options: WorkOptions): Registration {
+    if (this.stopped) throw new Error('the node has stopped');
+    return this.worker.add(options);
+  }
+
+  /**
+   * Judge deliveries automatically with an acceptance function: for the tasks of the given worker
+   * types, or of every type. For each current delivery this node's member judges, the node uses the
+   * function given to post() for the task, else one registered here for its worker type, else one
+   * registered for every type. It fetches the result and runs the task's checks first, and sends
+   * back a delivery that fails them with the failed checks as the note; otherwise the function's
+   * answer is the verdict. It judges each delivery once, also across restarts: one whose function
+   * fails, or whose judging the node's stop interrupts, waits in needs() for a person. Callable
+   * before the node holds a colony. Returns a handle whose stop() ends this registration.
+   */
+  judgeWith(options: JudgeWithOptions): Registration {
+    if (this.stopped) throw new Error('the node has stopped');
+    return this.judging.add(options);
+  }
+
+  /** Stop the node: its handlers, which give back the tasks they hold, then its log, its network and its storage. */
+  async stop(): Promise<void> {
+    return this.serial(async () => {
+      if (this.stopped) return;
+      await this.worker.stop();
+      await this.judging.stop();
+      this.stopped = true;
+      const h = this.held;
+      this.held = null;
+      if (h) {
+        await h.log.close();
+        await stopPeer(h.peer);
+      }
+    }, true);
+  }
+
+  // ---- internals ----------------------------------------------------------------------------------
+
+  /** Hold a colony, and start the runtimes on its log. */
+  private hold(h: Held) {
+    this.held = h;
+    this.worker.attach(h.log);
+    this.judging.attach(h.log);
+  }
+
+  /** Open the colony the data dir holds, as on a restart. Its log is on this node's storage. */
+  private async reopen() {
+    const file = this.dataDir.colony();
+    if (!file) return;
+    const secret = this.dataDir.secret();
+    if (file.private && !secret.networkKey)
+      throw new Error(`the data dir ${this.dataDir.path} holds a private colony but not its network key`);
+    if (file.encrypted && !secret.password)
+      throw new Error(`the data dir ${this.dataDir.path} holds a colony with a password but not the password`);
+    const peer = await this.startPeer(file.private ? secret.networkKey! : null, file.bootstrap);
+    let log: ColonyLog | null = null;
+    try {
+      const cipher = file.encrypted ? new ColonyCipher(secret.password!) : null;
+      log = await ColonyLog.open(peer, file.address, { cipher });
+      await log.refresh();
+      if (log.problem) throw log.problem;
+      this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
+    } catch (err) {
+      await log?.close();
+      await stopPeer(peer);
+      throw err;
     }
   }
 
-  private announceTimer: NodeJS.Timeout | null = null;
-  private scheduleAnnounce() {
-    if (this.announceTimer || this.stopped) return;
-    // Give gossipsub a moment to form the mesh with the new peer.
-    this.announceTimer = setTimeout(() => {
-      this.announceTimer = null;
-      this.announce();
-    }, 2000);
+  private startPeer(networkKey: string | null, bootstrap: string[]): Promise<Peer> {
+    return createPeer({
+      dataDir: this.dataDir,
+      network: this.opts.network,
+      networkKey,
+      bootstrap,
+      logger: this.logger,
+    });
   }
 
-  private pendingAnnounce = new Map<any, NodeJS.Timeout>();
-  /** Re-announce one log's heads a few seconds after a write, in case the first publish found no mesh. */
-  private announceSoon(db: any) {
-    if (this.stopped || this.pendingAnnounce.has(db)) return;
-    this.pendingAnnounce.set(
-      db,
-      setTimeout(() => {
-        this.pendingAnnounce.delete(db);
-        if (!this.stopped) announceHeads(db);
-      }, 3000),
+  private postDraft(st: ColonyState, task: TaskSpec): Draft {
+    if (typeof task !== 'object' || task === null)
+      throw new BitbreakError('bad_request', 'a task is an object', { rule: 'schema:body' });
+    if (task.inputs !== undefined && !Array.isArray(task.inputs))
+      throw new BitbreakError('bad_request', 'inputs is a list of tasks', { rule: 'schema:ref:inputs' });
+    const refs: Record<string, Hash | Hash[]> = {};
+    const inputs = (task.inputs ?? []).map((ref) => this.inputOf(st, ref));
+    if (inputs.length) refs.inputs = inputs;
+    if (task.replaces !== undefined) refs.replaces = taskOf(st, task.replaces).id;
+    return {
+      kind: 'task.post',
+      refs,
+      to: task.to,
+      body: {
+        label: task.label,
+        worker_type: task.worker_type,
+        instructions: task.instructions,
+        data: task.data,
+        checks: task.checks,
+        attempts: task.attempts ?? DEFAULT_ATTEMPTS,
+        judge: task.judge,
+        plan: task.plan,
+      },
+    };
+  }
+
+  /** An input: a task id, `<poster>/<label>`, or the label of one of this member's tasks. */
+  private inputOf(st: ColonyState, ref: string): Hash {
+    const t = (findTask(st, ref) ?? findTask(st, { poster: this.key, label: ref }))?.id;
+    if (!t)
+      throw new BitbreakError('invalid_reference', `the input "${ref}" is not a task in this colony`, {
+        rule: 'invalid-reference',
+      });
+    return t;
+  }
+
+  /** Fetch a delivery's result and run its task's checks on it, as a verdict records them. */
+  private async review(delivery: Hash, timeoutMs: number): Promise<Review> {
+    const { t, d } = deliveryInfo(await this.state(), delivery);
+    const { record, artifact, input } = await this.loadResult(d, timeoutMs);
+    // A verdict names each check in at most 200 characters, so a long `contains` or `regex` is cut.
+    const checks = runChecks(input, t.checks).map((c) =>
+      c.name.length > MAX_CHECK_NAME ? { ...c, name: c.name.slice(0, MAX_CHECK_NAME) } : c,
     );
+    return {
+      delivery: d.id,
+      checks,
+      result: record && artifact?.ok ? toResult(t, d, record, artifact) : null,
+      keep: [d.result, record?.delivery?.artifact_cid],
+    };
   }
 
-  private announce() {
-    if (this.stopped || !this.root) return;
-    announceHeads(this.root.db);
-    for (const w of this.working.values()) announceHeads(w.rt.db);
-    if (this.channel) announceHeads(this.channel.db);
+  /** Append a verdict on a reviewed delivery, with the review's checks, and keep the blocks it accepts. */
+  private async giveVerdict(r: Review, verdict: Verdict, note?: string): Promise<Hash> {
+    const hash = await this.writer().write(verdictDraft(r.delivery, verdict, note, r.checks));
+    if (verdict === 'accept') await this.keep(r.keep);
+    return hash;
   }
 
-  // ---- loop ------------------------------------------------------------------------------
-
-  private scanAll() {
-    if (!this.root) return;
-    this.root.scan();
-    for (const w of this.working.values()) w.rt.scan();
-  }
-
-  private async tick() {
-    if (this.ticking || this.stopped) return;
-    this.ticking = true;
+  /** Fetch a delivery's result record and output, and what the task's checks need to know of them. */
+  private async loadResult(
+    d: DeliveryInfo,
+    timeoutMs: number,
+  ): Promise<{ record: ResultRecord | null; artifact: Artifact | null; input: CheckInput }> {
+    const h = this.need();
+    let record: ResultRecord;
     try {
-      await this.root.refreshAccess();
-      for (const w of this.working.values()) await w.rt.refreshAccess();
-      await this.channelTick().catch((e) => this.logger.error(`channel error: ${e.message}`));
-      await this.lifecycleTick();
-      this.scanAll();
-    } finally {
-      this.ticking = false;
+      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
+    } catch (err: any) {
+      const error = `can't fetch the result record ${d.result}: ${err.message}`;
+      return {
+        record: null,
+        artifact: null,
+        input: { retrievable: false, error, text: null, bytes: 0, contentType: d.contentType },
+      };
+    }
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    return {
+      record,
+      artifact,
+      input: {
+        retrievable: artifact.ok,
+        error: artifact.error,
+        text: artifact.text,
+        bytes: artifact.bytes.length,
+        contentType: artifact.contentType,
+        finishReason: record.finish_reason,
+      },
+    };
+  }
+
+  /** Pin blocks, so this node keeps them (14.4). */
+  private async keep(cids: Array<string | undefined>) {
+    const h = this.need();
+    for (const cid of cids) {
+      if (!cid) continue;
+      await pin(h.peer.ipfs, cid).catch((err) => this.logger.warn(`could not keep block ${cid}: ${err.message}`));
     }
   }
 
-  async stop() {
-    if (this.stopped) return;
-    this.stopped = true;
-    for (const t of this.timers) clearInterval(t);
-    if (this.announceTimer) clearTimeout(this.announceTimer);
-    for (const t of this.pendingAnnounce.values()) clearTimeout(t);
-    for (const w of this.working.values()) {
-      await w.rt.close();
-      if (w.ownPeer) await stopPeer(w.ownPeer).catch(() => {});
-    }
-    if (this.channel) await bounded(this.channel.db.close());
-    if (this.root) await this.root.close();
-    if (this.peer) await stopPeer(this.peer);
-    this.emit('stopped');
+  /** The colony this node holds, or `no_colony`. */
+  private need(): Held {
+    if (this.stopped) throw new Error('the node has stopped');
+    if (!this.held)
+      throw new BitbreakError('no_colony', 'this node holds no colony yet: found one, or open one from its details', {
+        rule: 'no-colony',
+      });
+    return this.held;
+  }
+
+  private writer(): Writer {
+    return this.need().writer;
+  }
+
+  /** The state replayed from every entry the log holds now. */
+  private state(): Promise<ColonyState> {
+    return this.need().log.refresh();
+  }
+
+  /** The held colony's details, with this node's addresses first. */
+  private details(): string {
+    const h = this.need();
+    return formatColonyDetails({
+      protocol: PROTOCOL,
+      address: h.file.address,
+      name: h.file.name,
+      founder: h.file.founder,
+      bootstrap: [...new Set([...addressesOf(h.peer), ...h.file.bootstrap])],
+      networkKey: h.secret.networkKey,
+      password: h.secret.password,
+    });
+  }
+
+  /** Run founding, opening and stopping one at a time. */
+  private serial<T>(fn: () => Promise<T>, evenIfStopped = false): Promise<T> {
+    const run = this.lifecycle.then(() => {
+      if (this.stopped && !evenIfStopped) throw new Error('the node has stopped');
+      return fn();
+    });
+    this.lifecycle = run.catch(() => {});
+    return run;
   }
 }
 
-/** Create and start a node. */
-export async function createNode(options: NodeOptions): Promise<BitbreakNode> {
-  const node = new BitbreakNode(options);
-  try {
-    await node.start();
-  } catch (e) {
-    await node.stop().catch(() => {});
-    throw e;
+/** Order a plan's tasks so that each comes after the tasks of the same call it names as inputs. */
+function planOrder(tasks: TaskSpec[]): TaskSpec[] {
+  if (!Array.isArray(tasks) || tasks.length === 0)
+    throw new BitbreakError('bad_request', 'a plan needs at least one task', { rule: 'schema:plan' });
+  const byLabel = new Map<string, TaskSpec>();
+  for (const t of tasks) {
+    if (typeof t !== 'object' || t === null || typeof t.label !== 'string')
+      throw new BitbreakError('bad_request', "every one of a plan's tasks needs a label", { rule: 'schema:label' });
+    if (byLabel.has(t.label))
+      throw new BitbreakError('bad_request', `two of the plan's tasks are labeled "${t.label}"`, {
+        rule: 'duplicate-label',
+      });
+    byLabel.set(t.label, t);
   }
-  return node;
+  const order: TaskSpec[] = [];
+  const done = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (t: TaskSpec) => {
+    if (done.has(t.label)) return;
+    if (visiting.has(t.label))
+      throw new BitbreakError('bad_request', `the plan's inputs form a cycle through "${t.label}"`, {
+        rule: 'plan-cycle',
+      });
+    visiting.add(t.label);
+    for (const input of Array.isArray(t.inputs) ? t.inputs : []) {
+      const dep = byLabel.get(input);
+      if (dep) visit(dep);
+    }
+    visiting.delete(t.label);
+    done.add(t.label);
+    order.push(t);
+  };
+  for (const t of tasks) visit(t);
+  return order;
+}
+
+function verdictDraft(delivery: Hash, verdict: Verdict, note: string | undefined, checks: Check[]): Draft {
+  return { kind: 'task.judge', refs: { delivery }, body: { verdict, checks, note } };
+}
+
+/** A delivery's result, as readers and acceptance functions see it. */
+function toResult(t: TaskInfo, d: DeliveryInfo, record: ResultRecord, artifact: Artifact): Result {
+  return {
+    task: t.id,
+    label: t.label,
+    delivery: d.id,
+    result: d.result,
+    contentType: artifact.contentType,
+    bytes: artifact.bytes,
+    text: artifact.text,
+    record,
+  };
+}
+
+/** A task by its id or its poster and label, or `invalid_reference`. */
+function taskOf(st: ColonyState, ref: TaskRef): TaskInfo {
+  const t = findTask(st, ref);
+  if (!t)
+    throw new BitbreakError('invalid_reference', `${JSON.stringify(ref)} is not a task in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return t;
+}
+
+function claimInfo(st: ColonyState, id: Hash): { t: TaskInfo; c: ClaimInfo } {
+  const found = claimOf(st, id);
+  if (!found)
+    throw new BitbreakError('invalid_reference', `${id} is not a claim in this colony`, { rule: 'invalid-reference' });
+  return found;
+}
+
+function deliveryInfo(st: ColonyState, id: Hash): { t: TaskInfo; d: DeliveryInfo } {
+  const found = deliveryOf(st, id);
+  if (!found)
+    throw new BitbreakError('invalid_reference', `${id} is not a delivery in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return found;
+}
+
+/** A version by its id, or `invalid_reference`. */
+function versionOf(st: ColonyState, id: Hash): VersionInfo {
+  const v = typeof id === 'string' ? st.versions.get(id) : undefined;
+  if (!v)
+    throw new BitbreakError('invalid_reference', `${id} is not a document version in this colony`, {
+      rule: 'invalid-reference',
+    });
+  return v;
+}
+
+/** Check an entry's schema before anything is created for it. */
+function schemaCheck(d: Draft) {
+  try {
+    buildEnvelope(d.kind, d.refs ?? {}, d.body ?? {}, { to: d.to, under: d.under });
+  } catch (err) {
+    if (err instanceof SchemaError)
+      throw new BitbreakError('bad_request', `the entry breaks ${err.rule}`, { rule: err.rule, cause: err });
+    throw err;
+  }
+}
+
+function checkPassword(password: unknown) {
+  if (password !== undefined && (typeof password !== 'string' || !password))
+    throw new BitbreakError('bad_request', 'a colony password is a non-empty string', { rule: 'invalid-password' });
 }

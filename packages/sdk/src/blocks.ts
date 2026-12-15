@@ -1,26 +1,18 @@
 // Raw block storage for result records and artifacts.
 //
 // Helia has no block API: blocks go through `ipfs.blockstore`, and `ipfs.pins.add()` is an async
-// generator that does nothing until drained. When the group has a password, bytes are encrypted
-// before they become a block. OrbitDB only encrypts its own log entries, and bitswap serves any
-// block to any connected peer that asks for its CID.
+// generator that does nothing until drained. When the colony has a password, bytes are encrypted
+// with the colony cipher before they become a block. OrbitDB only encrypts its own log entries, and
+// bitswap serves any block to any connected peer that asks for its CID.
 import { CID } from 'multiformats/cid';
 import * as raw from 'multiformats/codecs/raw';
 import { sha256 } from 'multiformats/hashes/sha2';
+import type { Cipher } from './cipher.js';
+import { BitbreakError } from './errors.js';
 
-// Shared with the PoC so either can read the other's encrypted blocks.
-const MAGIC = 'poc-enc-v1:';
+// Marks an encrypted block, so a block without it is read as plain bytes.
+const MAGIC = 'bitbreak-enc-v1:';
 const MAGIC_BYTES = new TextEncoder().encode(MAGIC);
-
-let cachedCipher: { password: string; enc: any } | null = null;
-async function cipherFor(password?: string) {
-  if (!password) return null;
-  if (cachedCipher?.password !== password) {
-    const { default: SimpleEncryption } = await import('@orbitdb/simple-encryption');
-    cachedCipher = { password, enc: await SimpleEncryption({ password }) };
-  }
-  return cachedCipher.enc;
-}
 
 // interface-blockstore v7 (Helia 6) returns a generator of chunks from get(); older stores return bytes.
 async function collect(data: any): Promise<Uint8Array> {
@@ -36,22 +28,63 @@ async function collect(data: any): Promise<Uint8Array> {
   return out;
 }
 
-const toCid = (cid: string | CID) => (typeof cid === 'string' ? CID.parse(cid) : cid);
+function toCid(cid: string | CID): CID {
+  if (typeof cid !== 'string') return cid;
+  try {
+    return CID.parse(cid);
+  } catch (err) {
+    throw new BitbreakError('bad_request', `"${cid}" is not a CID`, { rule: 'invalid-cid', cause: err });
+  }
+}
+
+// Helia reports a block no reachable node sent in time with one of these.
+const NOT_FOUND = new Set(['AbortError', 'TimeoutError', 'LoadBlockFailedError', 'BlockNotFoundWhileOfflineError']);
+
+/** Whether bytes are the block a CID names. Only SHA-256 CIDs, which every BitBreak block has, can be checked. */
+async function matchesCid(c: CID, bytes: Uint8Array): Promise<boolean> {
+  if (c.multihash.code !== sha256.code)
+    throw new BitbreakError('bad_request', `${c} is not hashed with SHA-256, so its bytes can't be checked`, {
+      rule: 'invalid-cid',
+    });
+  return Buffer.from((await sha256.digest(bytes)).digest).equals(Buffer.from(c.multihash.digest));
+}
+
+/**
+ * A block's bytes, from this node's storage or another node's, checked against the CID. Bytes that
+ * don't match are discarded and fetched again, so the fetch goes on with other nodes (14.3).
+ */
+async function getChecked(ipfs: any, c: CID, signal: AbortSignal): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await collect(await ipfs.blockstore.get(c, { signal }));
+    } catch (err: any) {
+      if (NOT_FOUND.has(err?.name) || signal.aborted)
+        throw new BitbreakError('block_not_found', `no reachable node sent the block ${c} in time`, {
+          rule: 'block-not-found',
+          cause: err,
+        });
+      throw err;
+    }
+    if (await matchesCid(c, bytes)) return bytes;
+    await ipfs.blockstore.delete(c).catch(() => {});
+    if (attempt >= 2)
+      throw new BitbreakError('block_not_found', `no reachable node sent bytes that match ${c}`, {
+        rule: 'block-not-found',
+      });
+  }
+}
 
 export interface BlockOptions {
-  password?: string;
+  /** The colony cipher, when the colony has a password. */
+  cipher?: Cipher | null;
   timeoutMs?: number;
 }
 
-export async function putBytes(
-  ipfs: any,
-  bytes: Uint8Array | string,
-  { password }: BlockOptions = {},
-): Promise<string> {
+export async function putBytes(ipfs: any, bytes: Uint8Array | string, { cipher }: BlockOptions = {}): Promise<string> {
   let data = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(String(bytes));
-  const enc = await cipherFor(password);
-  if (enc) {
-    const sealed: Uint8Array = await enc.encrypt(data);
+  if (cipher) {
+    const sealed = await cipher.encrypt(data);
     const joined = new Uint8Array(MAGIC_BYTES.length + sealed.length);
     joined.set(MAGIC_BYTES, 0);
     joined.set(sealed, MAGIC_BYTES.length);
@@ -65,17 +98,25 @@ export async function putBytes(
 export async function getBytes(
   ipfs: any,
   cid: string,
-  { password, timeoutMs = 15000 }: BlockOptions = {},
+  { cipher, timeoutMs = 15000 }: BlockOptions = {},
 ): Promise<Uint8Array> {
   // blockstore.get fetches from peers over bitswap when the block is not local. Without a signal
   // it waits forever for a block nobody has.
-  const data = await ipfs.blockstore.get(toCid(cid), { signal: AbortSignal.timeout(timeoutMs) });
-  const bytes = await collect(data);
+  const bytes = await getChecked(ipfs, toCid(cid), AbortSignal.timeout(timeoutMs));
   const head = new TextDecoder().decode(bytes.subarray(0, MAGIC.length));
   if (head !== MAGIC) return bytes;
-  const enc = await cipherFor(password);
-  if (!enc) throw new Error('block is encrypted and this node has no group password');
-  return enc.decrypt(bytes.subarray(MAGIC.length));
+  if (!cipher)
+    throw new BitbreakError('wrong_password', 'the block is encrypted and this node has no colony password', {
+      rule: 'password-required',
+    });
+  try {
+    return await cipher.decrypt(bytes.subarray(MAGIC.length));
+  } catch (err) {
+    throw new BitbreakError('wrong_password', "the colony's password doesn't decrypt the block", {
+      rule: 'wrong-password',
+      cause: err,
+    });
+  }
 }
 
 export async function putRecord(ipfs: any, obj: unknown, opts?: BlockOptions) {
