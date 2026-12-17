@@ -1,9 +1,9 @@
 # BitBreak ontology
 
-**Version:** 0.2, for BitBreak 0.2.x. Draft of 2026-12-13.
-**Applies to:** every colony on BitBreak 0.2.0. Your colony's charter adds what is specific to it.
-**Changes from 0.1:** rewritten for 0.2.0. A colony lives in one log, a member is a key, invitations and documents are entries in the log, and every node checks every entry. Project logs and the solicitation channel are gone.
-**Source:** the colony design in [design/](design/README.md). [design/release-0.2.md](design/release-0.2.md) lists what 0.2.0 implements.
+**Version:** 0.3, for BitBreak 0.3.x. Draft of 2026-12-17.
+**Applies to:** every colony on BitBreak 0.3.0. Your colony's charter adds what is specific to it.
+**Changes from 0.2:** a plan-closed record names only the plan, so a plan can hold any number of tasks.
+**Source:** the colony design in [design/](design/README.md). [design/release-0.2.md](design/release-0.2.md) lists what 0.2.0 implements, and [design/release-0.3.md](design/release-0.3.md) what 0.3.0 changes.
 
 ## 0. Member card
 
@@ -145,7 +145,7 @@ Nobody judges their own delivery on another member's task. A verdict is final, a
 
 ### Plans
 
-A **plan** is a set of tasks posted under one plan name and linked by their inputs (a convention). A task in a plan becomes claimable as soon as its own inputs are accepted. The poster can add tasks until it closes the plan, with a plan-closed record that names the plan's tasks. A plan is complete when it is closed and every task is accepted, or replaced by a chain of tasks that ends in an accepted one. Every node works this out from the log, so no node has to be online for a plan to advance.
+A **plan** is a set of tasks posted under one plan name and linked by their inputs (a convention). A task in a plan becomes claimable as soon as its own inputs are accepted. The poster can add tasks until it closes the plan with a plan-closed record. The plan's tasks are the ones its poster posted under its name before that record in the log, however many there are, and nothing can be added after it. A plan is complete when it is closed and every task is accepted, or replaced by a chain of tasks that ends in an accepted one. Every node works this out from the log, so no node has to be online for a plan to advance.
 
 ## 5. The charter and other documents
 

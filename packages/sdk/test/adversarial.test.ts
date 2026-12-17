@@ -267,7 +267,7 @@ describe('entries their signers were not allowed to write', { concurrency: false
     refusedEverywhere(
       [m, c].map((by) => ({
         by,
-        entry: { kind: PLAN_CLOSED, refs: { tasks: [milestone] }, body: { plan: 'roadmap' } },
+        entry: { kind: PLAN_CLOSED, body: { plan: 'roadmap' } },
         rule: 'unknown-plan',
       })),
     ),

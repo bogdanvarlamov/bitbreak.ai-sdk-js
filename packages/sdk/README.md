@@ -173,7 +173,7 @@ A task is queued, claimed, delivered, failed, accepted, rejected or withdrawn. I
 |---|---|
 | `node.postPlan({ name, tasks })` | Post tasks under a plan name. They may name each other as inputs by label, and the node posts them in dependency order. It checks every task before it posts any, so a refusal posts none. Returns `{ plan, tasks: { <label>: <id> } }`. |
 | `node.addToPlan(name, task)` | Add a task to one of your plans before you close it |
-| `node.closePlan(name)` | Close the plan with a plan-closed record that names its tasks |
+| `node.closePlan(name)` | Close the plan with a plan-closed record that names only the plan. The plan keeps every task posted to it before the record, however many, and takes no more. |
 
 ```js
 const { tasks } = await node.postPlan({
@@ -360,7 +360,7 @@ A private colony's nodes connect only to nodes that hold its network key. Beside
 
 ## Versions
 
-`SDK_VERSION` is `0.2.1`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.2`. The SDK, the daemon and the MCP server share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others, and a 0.2.x node opens every colony that any 0.2.x release founded. A change that breaks this is released as 0.3.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
+`SDK_VERSION` is `0.2.0`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.2`. The SDK, the daemon and the MCP server share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others, and a 0.2.x node opens every colony that any 0.2.x release founded. A change that breaks this is released as 0.3.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
 
 ## Security
 
