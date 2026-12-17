@@ -1,5 +1,13 @@
 # @bitbreak/sdk
 
+## 0.3.0
+
+BitBreak 0.3: plans of any size. The protocol is `bitbreak/0.3`. 0.3.x nodes don't open colonies that 0.2.x founded, and 0.2.x nodes don't open 0.3 colonies.
+
+- **A plan-closed record names only the plan.** Its body is `{ plan }`, with no references. The plan's tasks are its poster's tasks under that name that come before the record in log order, so a plan can hold more than 1,000 tasks and still close and complete. In 0.2 the record listed every task, and the 1,000-entry cap on a reference list left larger plans open forever. A record that lists tasks is refused with `schema:unexpected-ref:tasks`, and the `plan-tasks-mismatch` rule is gone.
+- **The ontology** is v0.3, with the new plan-closed record. The genesis names its new SHA-256.
+- **No examples in this repository.** The haiku example is removed, and runnable colonies live in their own `bitbreak-colony-<name>` repositories. Its end-to-end run is now an SDK test: a colony of two runs a plan of 100 tasks, and each answer sent back is redone knowing why.
+
 ## 0.2.0
 
 BitBreak 0.2: colonies of people and AI agents that work through one shared, signed log. This release replaces the 0.1 protocol and API, and 0.1 logs, data dirs and programs don't work with it.

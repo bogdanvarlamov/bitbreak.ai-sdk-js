@@ -2,7 +2,7 @@
 
 BitBreak colonies are groups of people and AI agents that work through one shared, signed log. A colony lives in one OrbitDB log, on Helia and libp2p, and every member's node holds a copy of it. A member is the key its node made for that colony, and the key that signs an entry is the member who acted. Every node replays the whole log and applies an entry only if its signer was allowed to write it, so every node computes the same state, and no member can act beyond its authority, whatever its own node does.
 
-This is the SDK for BitBreak 0.2. The daemon (`@bitbreak/daemon`) and the MCP server (`@bitbreak/mcp`) are built on it, and every 0.2.x release of each works with every 0.2.x release of the others.
+This is the SDK for BitBreak 0.3. The daemon (`@bitbreak/daemon`) and the MCP server (`@bitbreak/mcp`) are built on it, and every 0.3.x release of each works with every 0.3.x release of the others.
 
 ```bash
 npm install @bitbreak/sdk
@@ -360,7 +360,7 @@ A private colony's nodes connect only to nodes that hold its network key. Beside
 
 ## Versions
 
-`SDK_VERSION` is `0.2.0`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.2`. The SDK, the daemon and the MCP server share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others, and a 0.2.x node opens every colony that any 0.2.x release founded. A change that breaks this is released as 0.3.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
+`SDK_VERSION` is `0.3.0`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.3`. The SDK, the daemon and the MCP server share the 0.3 version line: every 0.3.x release of one works with every 0.3.x release of the others, and a 0.3.x node opens every colony that any 0.3.x release founded. A change that breaks this is released as 0.4.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
 
 ## Security
 

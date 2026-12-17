@@ -33,10 +33,10 @@ describe('opening a colony', { concurrency: false }, () => {
       const variant = (o: Partial<typeof d>) => formatColonyDetails({ ...d, ...o });
 
       await assert.rejects(
-        b.open(variant({ protocol: 'bitbreak/0.3' })),
+        b.open(variant({ protocol: 'bitbreak/0.1' })),
         (err) =>
           refused('unsupported_protocol', 'unsupported-protocol')(err) &&
-          (err as BitbreakError).details?.found === 'bitbreak/0.3',
+          (err as BitbreakError).details?.found === 'bitbreak/0.1',
       );
       await assert.rejects(b.open(variant({ password: undefined })), refused('wrong_password', 'password-required'));
       await assert.rejects(

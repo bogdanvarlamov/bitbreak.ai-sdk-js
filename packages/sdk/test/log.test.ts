@@ -64,18 +64,18 @@ describe('replaying the colony log', { concurrency: false }, () => {
 
   test('opening refuses a colony of another protocol version, by its genesis or by its log name', T, async () => {
     const logA = await ColonyLog.create(a.peer, { cipher: null });
-    await logA.append(genesis(a.key, 'bitbreak/0.3'));
+    await logA.append(genesis(a.key, 'bitbreak/0.1'));
     const logB = await ColonyLog.open(b.peer, logA.address, { cipher: null, timeoutMs: 20000 });
-    await assert.rejects(logB.ready(20000), refused('unsupported_protocol', 'bitbreak/0.3'));
+    await assert.rejects(logB.ready(20000), refused('unsupported_protocol', 'bitbreak/0.1'));
 
-    const later = await a.peer.orbitdb.open(`bitbreak/0.3/${a.key}/${randomBytes(16).toString('hex')}`, {
+    const other = await a.peer.orbitdb.open(`bitbreak/0.1/${a.key}/${randomBytes(16).toString('hex')}`, {
       type: 'events',
       AccessController: IPFSAccessController({ write: ['*'] }),
     });
     await assert.rejects(
-      ColonyLog.open(b.peer, later.address, { cipher: null, timeoutMs: 20000 }),
-      refused('unsupported_protocol', 'bitbreak/0.3'),
+      ColonyLog.open(b.peer, other.address, { cipher: null, timeoutMs: 20000 }),
+      refused('unsupported_protocol', 'bitbreak/0.1'),
     );
-    await Promise.all([logA.close(), logB.close(), later.close()]);
+    await Promise.all([logA.close(), logB.close(), other.close()]);
   });
 });

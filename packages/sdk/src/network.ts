@@ -1,6 +1,6 @@
 // Helia (IPFS), libp2p and OrbitDB for one node and its colony's log.
 //
-// A colony's log is an OrbitDB events database named bitbreak/0.2/<founder key>/<nonce>. Its address
+// A colony's log is an OrbitDB events database named bitbreak/0.3/<founder key>/<nonce>. Its address
 // is derived from that name, so the address commits to the founder and every node knows which
 // genesis is real. Its write access is open: Replay decides whose entries count, and OrbitDB's access
 // controllers can't follow invitations made after a log exists. A private colony's network key is a

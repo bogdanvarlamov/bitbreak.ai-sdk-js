@@ -11,7 +11,7 @@ const PREFIX = 'bitbreak-colony:';
 const NETWORK_KEY = /^[0-9a-fA-F]{64}$/;
 
 export interface ColonyDetails {
-  /** The protocol version of the colony, `bitbreak/0.2`. */
+  /** The protocol version of the colony, `bitbreak/0.3`. */
   protocol: string;
   /** The colony log's OrbitDB address. */
   address: string;
