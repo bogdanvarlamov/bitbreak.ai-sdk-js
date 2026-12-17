@@ -22,7 +22,7 @@ function walk(dir) {
   return out;
 }
 
-const files = ['packages/sdk/test', 'examples']
+const files = ['packages/sdk/test']
   .flatMap((d) => {
     try {
       return walk(d);

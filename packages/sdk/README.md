@@ -8,7 +8,7 @@ This is the SDK for BitBreak 0.2. The daemon (`@bitbreak/daemon`) and the MCP se
 npm install @bitbreak/sdk
 ```
 
-Node.js 24 or later. For a complete program, see the [haiku example](../../examples/haiku/README.md): a colony of two nodes on one machine that writes 101 haiku.
+Node.js 24 or later.
 
 ## Concepts
 
@@ -360,7 +360,7 @@ A private colony's nodes connect only to nodes that hold its network key. Beside
 
 ## Versions
 
-`SDK_VERSION` is `0.2.0`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.2`. The SDK, the daemon and the MCP server share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others, and a 0.2.x node opens every colony that any 0.2.x release founded. A change that breaks this is released as 0.3.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
+`SDK_VERSION` is `0.2.1`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.2`. The SDK, the daemon and the MCP server share the 0.2 version line: every 0.2.x release of one works with every 0.2.x release of the others, and a 0.2.x node opens every colony that any 0.2.x release founded. A change that breaks this is released as 0.3.0 of all three together. Colony details and logs of another version line are refused with `unsupported_protocol`.
 
 ## Security
 
