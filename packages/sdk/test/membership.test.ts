@@ -56,7 +56,8 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
   let b: BitbreakNode; // admitted automatically
   let c: BitbreakNode; // admitted by hand, removed at the end
   let d: BitbreakNode; // admitted for a few seconds
-  let e: BitbreakNode; // whose requests are refused
+  let e: BitbreakNode; // whose requests are refused, stopped while it waits for approval
+  let f: BitbreakNode; // admitted by hand, never opens the colony
   let outsider: TestPeer | undefined;
   /** Every ticket the tests made, so no log line can hold one. */
   const tickets: string[] = [];
@@ -67,12 +68,12 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
   };
 
   before(async () => {
-    [a, b, c, d, e] = await Promise.all(['ms-a', 'ms-b', 'ms-c', 'ms-d', 'ms-e'].map((n) => startNode(n)));
+    [a, b, c, d, e, f] = await Promise.all(['ms-a', 'ms-b', 'ms-c', 'ms-d', 'ms-e', 'ms-f'].map((n) => startNode(n)));
     await a.found({ name: 'members only', private: true });
   });
   after(async () => {
     await stopPeers(outsider);
-    await stopNodes(a, b, c, d, e);
+    await stopNodes(a, b, c, d, e, f);
   });
 
   test('a ticket with automatic approval admits its holder at once, which then joins', T, async () => {
@@ -88,15 +89,47 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
     assert.ok(connected(a, b));
   });
 
+  test("a ticket from an admitted member's node, inviting again, still parses", T, async () => {
+    const file = (b as any).held.file;
+    const saved: string[] = file.bootstrap;
+    const notAMember = (await a.status()).admission!.peer;
+    // As if B's ticket had come from a host with many interfaces, and named a node that isn't a member's.
+    file.bootstrap = [
+      ...saved,
+      ...Array.from({ length: 40 }, (_, i) => `/ip4/10.0.${i}.1/tcp/4001/p2p/${peerIdOf(a)}`),
+      `/ip4/10.1.0.1/tcp/4001/p2p/${notAMember}`,
+    ];
+    try {
+      const { ticket } = await b.invite({ approval: 'auto', publicAddrs: ['/dns4/b.example.com/tcp/443/wss'] });
+      tickets.push(ticket);
+      const t = parseTicket(ticket);
+      assert.ok(t.bootstrap.length <= 32, `${t.bootstrap.length} addresses`);
+      assert.ok(t.bootstrap.includes(`/dns4/b.example.com/tcp/443/wss/p2p/${peerIdOf(b)}`), 'the public address');
+      for (const own of (await b.status()).addresses) assert.ok(t.bootstrap.includes(own), `B's ${own}`);
+      assert.ok(
+        t.bootstrap.some((x) => x.startsWith('/ip4/10.0.')),
+        "A's addresses B got with its ticket",
+      );
+      assert.ok(!t.bootstrap.some((x) => x.includes(notAMember)), "no address of a node that isn't a member's");
+      assert.ok(!t.bootstrap.some((x) => x.startsWith('/ip4/127.') && x.endsWith(peerIdOf(a))), "A's loopback");
+    } finally {
+      file.bootstrap = saved;
+    }
+  });
+
   test('a second redemption of a used ticket is refused', T, async () => {
     // The first test's ticket, which B redeemed: it allows one use.
     await assert.rejects(e.open(tickets[0]), refused('wrong_state', 'invitation-used'));
     assert.equal((await e.status()).colony, null);
   });
 
-  test('an expired ticket and a revoked one are refused', T, async () => {
+  test('an expired ticket, a revoked one and one whose membership has ended are refused', T, async () => {
     const expired = await invite({ approval: 'auto', expiresInMs: 0 });
     await assert.rejects(e.open(expired.ticket), refused('wrong_state', 'ticket-expired'));
+    // `until` counts from the invitation: admitting now would end the membership at once.
+    const ended = await invite({ approval: 'auto', untilInMs: 0 });
+    await assert.rejects(e.open(ended.ticket), refused('wrong_state', 'membership-ended'));
+    assert.equal(stateOf(a).members.has(e.key), false);
     const revoked = await invite({ approval: 'auto' });
     await a.uninvite(revoked.invitation);
     assert.ok((await a.colony()).invitations.find((i) => i.hash === revoked.invitation)?.revoked);
@@ -127,6 +160,58 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
     a.refuse(a.admissions()[0].id);
     await assert.rejects(e.open(other.ticket, { approvalTimeoutMs: 0 }), refused('not_allowed', 'admission-refused'));
     assert.throws(() => a.refuse('000000000000'), refused('not_found', 'unknown-request'));
+  });
+
+  test('a waiting request ends once its ticket admits nobody more, and stop() ends the wait', T, async () => {
+    // The admission host takes at most 5 connections a second from one host (libp2p's
+    // inboundConnectionThreshold), and every node here is on loopback, so requests come spaced.
+    const pause = () => new Promise((r) => setTimeout(r, 1100));
+    /** E's request on a ticket, which waits for approval. */
+    const pendingId = async (ticket: string) => {
+      await pause();
+      const err: any = await e.open(ticket, { approvalTimeoutMs: 0 }).then(
+        () => null,
+        (x) => x,
+      );
+      assert.ok(refused('wrong_state', 'admission-pending')(err), String(err));
+      return err.details.request as string;
+    };
+    // Two requests on a one-use ticket: once one is admitted, the other is refused, not kept waiting.
+    const once = await invite();
+    const fromE = await pendingId(once.ticket);
+    await pause();
+    await assert.rejects(f.open(once.ticket, { approvalTimeoutMs: 0 }), refused('wrong_state', 'admission-pending'));
+    const fromF = a.admissions().find((r) => r.key === f.key)!.id;
+    await a.admit(fromF);
+    await pause();
+    await assert.rejects(e.open(once.ticket, { approvalTimeoutMs: 0 }), refused('wrong_state', 'invitation-used'));
+    assert.deepEqual(
+      a.admissions().map((r) => r.id),
+      [],
+    );
+    await assert.rejects(a.admit(fromE), refused('not_found', 'unknown-request'));
+
+    // A request still waiting when the membership's end passes can't be admitted any more.
+    const brief = await invite({ untilInMs: 5000 });
+    const late = await pendingId(brief.ticket);
+    const end = stateOf(a).invitations.get(brief.invitation)!.until!;
+    await new Promise((r) => setTimeout(r, Math.max(0, end - Date.now()) + 100));
+    await assert.rejects(a.admit(late), refused('wrong_state', 'membership-ended'));
+    await assert.rejects(e.open(brief.ticket, { approvalTimeoutMs: 0 }), refused('wrong_state', 'membership-ended'));
+    assert.equal(stateOf(a).members.has(e.key), false);
+
+    // Stopping the node doesn't wait for the inviter's approval.
+    const waiting = await invite();
+    await pause();
+    const outcome = e.open(waiting.ticket, { approvalTimeoutMs: 60000 }).then(
+      () => null,
+      (x: Error) => x,
+    );
+    await until(() => a.admissions().some((r) => r.key === e.key), 30000, "E's request to reach A");
+    const started = Date.now();
+    await e.stop();
+    assert.ok(Date.now() - started < 10000, `stop() took ${Date.now() - started} ms`);
+    assert.match(String((await outcome)?.message), /stopped/);
   });
 
   test("a node that isn't admitted can't connect to a member's node, so it can't open the log", T, async () => {
@@ -191,7 +276,7 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
 
   test('no log line holds a ticket or its secret', () => {
     const secrets = tickets.flatMap((t) => [t, parseTicket(t).secret]);
-    for (const n of [a, b, c, d, e])
+    for (const n of [a, b, c, d, e, f])
       for (const line of logLines(n))
         for (const s of secrets) assert.ok(!line.includes(s), `a log line holds a ticket`);
   });

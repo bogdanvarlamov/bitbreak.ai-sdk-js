@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { DataDir, type ColonyFile } from '../src/datadir.js';
 import { BitbreakError, isKey } from '../src/index.js';
+import { loadOrCreateLibp2pKey } from '../src/network.js';
 import { K, tmpDir } from './colony.js';
 
 /** Asserts that no account but the operator's can read the file or directory. */
@@ -23,6 +24,8 @@ function assertOwnerOnly(target: string, what: string) {
     `${what} is readable by others:\n${acl}`,
   );
 }
+
+const quiet = { info() {}, warn() {}, error() {} };
 
 const colony = (o: Partial<ColonyFile> = {}): ColonyFile => ({
   address: '/orbitdb/zdpuFirst',
@@ -53,6 +56,10 @@ describe('data dir', () => {
     assert.equal(DataDir.open(dd.path).loadOrCreateEncryptionKey().publicKey, enc.publicKey, 'reused after a restart');
     assertOwnerOnly(dd.path, 'the data dir');
     assertOwnerOnly(dd.encryptionKeyFile, 'encryption.key');
+    await loadOrCreateLibp2pKey(dd.admitKeyFile, quiet);
+    await loadOrCreateLibp2pKey(dd.transportKeyFile, quiet);
+    assertOwnerOnly(dd.admitKeyFile, 'admit.key');
+    assertOwnerOnly(dd.transportKeyFile, 'libp2p.key');
     // Windows lets every account traverse directories, so the keystore must carry the owner-only ACL itself.
     if (process.platform === 'win32') assertOwnerOnly(path.join(dd.orbitdbDir, 'keystore'), 'the keystore');
     const signed = await dd.signAsMember([new TextEncoder().encode('hello')]);
@@ -64,10 +71,7 @@ describe('data dir', () => {
     const dd = DataDir.open(tmpDir('dd-one'));
     assert.equal(dd.colony(), null);
     dd.assertCanHold(null);
-    // A 0.3 data dir's secret file goes when the colony is saved.
-    fs.writeFileSync(path.join(dd.path, 'colony.secret.json'), '{"password":"old"}');
     dd.save(colony({ private: false }));
-    assert.equal(fs.existsSync(path.join(dd.path, 'colony.secret.json')), false);
     assert.deepEqual(DataDir.open(dd.path).colony(), colony({ private: false }));
     dd.save(colony({ private: false, bootstrap: ['/ip4/127.0.0.1/tcp/4001'] }));
     dd.assertCanHold('/orbitdb/zdpuFirst');

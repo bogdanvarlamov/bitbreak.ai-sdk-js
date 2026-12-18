@@ -24,8 +24,6 @@ import { BitbreakError } from './errors.js';
 export const MEMBER_KEY_ID = 'member';
 
 const COLONY_FILE = 'colony.json';
-/** 0.3 kept a colony's network key and password here. A data dir that still has one drops it. */
-const OLD_SECRET_FILE = 'colony.secret.json';
 
 /** What a data dir records about the colony it holds. None of it is secret. */
 export interface ColonyFile {
@@ -178,7 +176,6 @@ export class DataDir {
   /** Record the colony this data dir holds. Refuses a second colony. */
   save(colony: ColonyFile): void {
     this.assertCanHold(colony.address);
-    fs.rmSync(path.join(this.path, OLD_SECRET_FILE), { force: true });
     writeFileAtomic(path.join(this.path, COLONY_FILE), JSON.stringify(colony, null, 2) + '\n');
   }
 }

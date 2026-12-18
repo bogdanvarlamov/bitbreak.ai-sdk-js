@@ -23,7 +23,7 @@ import type { MemberIdentityDoc } from './datadir.js';
 import { isB64U32, isHash, isKey, type Hash, type Key } from './entries.js';
 import { BitbreakError, type BitbreakErrorCode } from './errors.js';
 import type { Logger } from './options.js';
-import type { ColonyState } from './replay.js';
+import type { ColonyState, InvitationInfo } from './replay.js';
 import type { Ticket } from './ticket.js';
 import { PROTOCOL } from './version.js';
 
@@ -152,10 +152,12 @@ export async function startAdmissionHost(o: AdmissionHostOptions): Promise<Admis
   };
 }
 
-async function readAll(stream: any, max: number, timeoutMs: number): Promise<Uint8Array> {
+async function readAll(stream: any, max: number, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let n = 0;
   const timer = setTimeout(() => stream.abort?.(new Error('timed out reading')), timeoutMs);
+  const onAbort = () => stream.abort?.(new Error('aborted'));
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     for await (const c of stream) {
       const bytes: Uint8Array = c.subarray();
@@ -165,6 +167,7 @@ async function readAll(stream: any, max: number, timeoutMs: number): Promise<Uin
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
   return Buffer.concat(chunks);
 }
@@ -215,7 +218,9 @@ export async function requestAdmission(o: RequestAdmissionOptions): Promise<Admi
           const stream = await client.dialProtocol(ma, ADMIT_PROTOCOL, { signal });
           stream.send(new TextEncoder().encode(JSON.stringify(request)));
           await stream.close();
-          const answer = JSON.parse(new TextDecoder().decode(await readAll(stream, MAX_ANSWER_BYTES, READ_TIMEOUT_MS)));
+          const answer = JSON.parse(
+            new TextDecoder().decode(await readAll(stream, MAX_ANSWER_BYTES, READ_TIMEOUT_MS, o.signal)),
+          );
           if (isAnswer(answer)) return answer;
           errors.push(`${addr}: not an admission answer`);
         } catch (err: any) {
@@ -266,13 +271,17 @@ interface Pending {
   request: AdmissionRequest;
 }
 
+/** Rules of the Writer's check on `member.admit` that no later attempt at the same request can pass. */
+const FINAL_RULES = new Set(['invitation-used', 'invitation-revoked', 'already-member', 'peer-taken', 'removed-key']);
+
 /**
  * The admitter's side: answers requests against the state, and holds requests for manual approval.
  * Pending requests live in memory only: after a restart the requester's next resend makes them again.
  */
 export class AdmissionDesk {
   private readonly pending = new Map<string, Pending>();
-  private readonly refusedIds = new Set<string>();
+  /** Requests that were refused, by the operator or by the Writer, with the answer to resends. */
+  private readonly refusals = new Map<string, AdmissionAnswer>();
 
   constructor(private readonly o: AdmissionDeskOptions) {}
 
@@ -307,11 +316,15 @@ export class AdmissionDesk {
       return { status: 'admitted', entry: m.admittedAt };
     }
     if (m?.state === 'removed') return refused('not_allowed', 'removed-key', 'the key was removed from the colony');
-    if (inv.revoked) return refused('wrong_state', 'invitation-revoked', 'the invitation was revoked');
-    if (this.refusedIds.has(id)) return refused('not_allowed', 'admission-refused', 'the inviter refused the request');
+    // Checked before a pending request is answered, so a request waits only while it can be admitted.
+    const closed = this.closed(inv);
+    if (closed) {
+      this.pending.delete(id);
+      return closed;
+    }
+    const earlier = this.refusals.get(id);
+    if (earlier) return earlier;
     if (this.pending.has(id)) return { status: 'pending', request: id };
-    if (inv.admissions.length >= inv.uses)
-      return refused('wrong_state', 'invitation-used', 'the invitation has no uses left');
     if (this.now() >= inv.expires) return refused('wrong_state', 'ticket-expired', 'the ticket has expired');
     if (m && (m.state === 'admitted' || m.state === 'member'))
       return refused('wrong_state', 'already-member', 'the key is already admitted or a member');
@@ -342,10 +355,19 @@ export class AdmissionDesk {
   /** Admit a pending request: write its `member.admit`. Resolves with the entry's hash. */
   async admit(id: string): Promise<Hash> {
     const p = this.take(id);
+    const inv = (await this.o.state()).invitations.get(p.request.invitation);
+    const closed = inv && this.closed(inv);
+    if (closed?.status === 'refused') {
+      this.refusals.set(id, closed);
+      throw new BitbreakError(closed.code, closed.message, { rule: closed.rule });
+    }
     try {
       return await this.o.writeAdmit(p.request);
     } catch (err) {
-      this.pending.set(id, p);
+      // A request the Writer can never admit is refused, so its requester stops waiting.
+      if (err instanceof BitbreakError && FINAL_RULES.has(err.rule ?? ''))
+        this.refusals.set(id, refused(err.code, err.rule!, err.message));
+      else this.pending.set(id, p);
       throw err;
     }
   }
@@ -353,7 +375,21 @@ export class AdmissionDesk {
   /** Refuse a pending request. The requester's next resend is refused with `admission-refused`. */
   refuse(id: string): void {
     this.take(id);
-    this.refusedIds.add(id);
+    this.refusals.set(id, refused('not_allowed', 'admission-refused', 'the inviter refused the request'));
+  }
+
+  /**
+   * Why the invitation admits nobody more, whoever asks: revoked, out of uses, or past the end of
+   * the memberships it gives (`until` counts from the invitation), which would end the moment it
+   * began. Null while it can admit.
+   */
+  private closed(inv: InvitationInfo): AdmissionAnswer | null {
+    if (inv.revoked) return refused('wrong_state', 'invitation-revoked', 'the invitation was revoked');
+    if (inv.admissions.length >= inv.uses)
+      return refused('wrong_state', 'invitation-used', 'the invitation has no uses left');
+    if (inv.until !== null && this.now() >= inv.until)
+      return refused('wrong_state', 'membership-ended', 'the membership the invitation gives has already ended');
+    return null;
   }
 
   private take(id: string): Pending {

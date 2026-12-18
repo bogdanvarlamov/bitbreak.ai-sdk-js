@@ -8,7 +8,8 @@ import { BitbreakError } from './errors.js';
 import { PROTOCOL } from './version.js';
 
 const PREFIX = 'bitbreak-invite:';
-const MAX_ADDRESSES = 32;
+/** The most addresses a ticket's bootstrap list, its admitter list, or one admitter, holds. */
+export const MAX_ADDRESSES = 32;
 /** An Ed25519 private key as libp2p holds it, 64 bytes (seed and public key), in base64url. */
 const SECRET = /^[A-Za-z0-9_-]{86}$/;
 

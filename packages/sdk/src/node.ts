@@ -6,6 +6,7 @@
 // colony the node seals entry bodies and blocks under the colony's content keys, and a keyholder's
 // node hands the keys out.
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { multiaddr } from '@multiformats/multiaddr';
 import {
@@ -40,7 +41,7 @@ import { JudgeRuntime, type Review } from './judging.js';
 import { KeyRuntime } from './keyholder.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
-import { MembershipRuntime } from './membership.js';
+import { MembershipRuntime, allowedPeers } from './membership.js';
 import {
   addressesOf,
   createPeer,
@@ -89,7 +90,7 @@ import {
   type VersionInfo,
 } from './replay.js';
 import { fetchArtifact, type Artifact, type Result, type ResultRecord } from './results.js';
-import { formatTicket, parseTicket, type Ticket } from './ticket.js';
+import { MAX_ADDRESSES, formatTicket, parseTicket, type Ticket } from './ticket.js';
 import { PROTOCOL, SDK_VERSION } from './version.js';
 import { WorkerRuntime } from './worker.js';
 import { Writer, type Draft } from './writer.js';
@@ -132,7 +133,11 @@ export interface InviteOptions {
   uses?: number;
   /** How long the ticket can be redeemed, by the inviter's clock. Defaults to 24 h. */
   expiresInMs?: number;
-  /** How long the membership lasts from now; the inviter's node removes the member after it. Defaults to no end. */
+  /**
+   * How long the membership lasts, counted from the invitation, not from the admission; the
+   * inviter's node removes the member after it, and admits nobody under the ticket once it has
+   * passed. Defaults to no end.
+   */
   untilInMs?: number;
   /** `auto` admits every valid request at once; `manual` waits for admit(). Defaults to `manual`. */
   approval?: 'auto' | 'manual';
@@ -271,6 +276,8 @@ export class BitbreakNode {
   private held: Held | null = null;
   private lifecycle: Promise<unknown> = Promise.resolve();
   private stopped = false;
+  /** Aborts when stop() is called, so an open() waiting for approval lets stop() go ahead at once. */
+  private readonly stopping = new AbortController();
   private readonly worker: WorkerRuntime;
   private readonly judging: JudgeRuntime;
 
@@ -364,7 +371,8 @@ export class BitbreakNode {
    * while the inviter approves (sending the request again every 2 s), then connect to the colony's
    * nodes, sync its log, and resolve with its state once the genesis has arrived. Still pending
    * after `approvalTimeoutMs`: `wrong_state` (`admission-pending`) with the request id in `details`;
-   * calling open() again goes on waiting. Opening the colony this node already holds changes nothing.
+   * calling open() again goes on waiting; stop() ends the wait. Opening the colony this node already
+   * holds changes nothing.
    * Join with join() once the charter is read.
    */
   async open(ticket: string | Ticket, opts: OpenOptions = {}): Promise<ColonyView> {
@@ -373,7 +381,9 @@ export class BitbreakNode {
       const t = parseTicket(typeof ticket === 'string' ? ticket : formatTicket(ticket));
       this.dataDir.assertCanHold(t.address);
       if (this.held) return colonyView(await this.held.log.refresh(), this.held.file);
-      await this.redeem(t, name, approvalTimeoutMs);
+      await this.redeem(t, name, approvalTimeoutMs, this.stopping.signal);
+      // Admitted, but stopping: the next open() with the ticket finds the admission and goes on.
+      if (this.stopping.signal.aborted) throw new Error('the node has stopped');
       const deadline = Date.now() + timeoutMs;
       const peer = await this.startPeer(t.private, t.bootstrap);
       let log: ColonyLog | null = null;
@@ -433,6 +443,25 @@ export class BitbreakNode {
     const admitAddrs = withPeerId(opts.publicAdmitAddrs, h.admission.peerId, 'publicAdmitAddrs');
     const key = await generateKeyPair('Ed25519');
     const now = Date.now();
+    // Of the addresses this node got with its own ticket, only current members' nodes are worth
+    // passing on, and not their loopback or link-local addresses, which reach them only from their
+    // own host. Without this, each generation of inviters would add its own to its inviter's.
+    const members = allowedPeers(await h.log.refresh(), now, []);
+    const inherited = h.file.bootstrap.filter((a) => members.has(peerIdIn(a) ?? '') && !LOCAL_ADDRESS.test(a));
+    const ticketFor = (invitation: Hash): Ticket => ({
+      protocol: PROTOCOL,
+      address: h.file.address,
+      name: h.file.name,
+      founder: h.file.founder,
+      private: h.file.private,
+      invitation,
+      admitters: [{ peer: h.admission.peerId, addrs: ticketAddresses(h.admission.addresses(), admitAddrs) }],
+      bootstrap: ticketAddresses(addressesOf(h.peer), bootstrap, inherited),
+      secret: Buffer.from(key.raw).toString('base64url'),
+    });
+    // Read the ticket back before the invitation is written, so an invitation is never written
+    // whose ticket its holder couldn't redeem. The invitation's hash isn't known yet: a stand-in.
+    parseTicket(formatTicket(ticketFor('invitationNotWrittenYet')));
     const invitation = await h.writer.write((st) => ({
       kind: 'member.invite',
       body: {
@@ -445,18 +474,7 @@ export class BitbreakNode {
         until: untilInMs === undefined ? undefined : now + untilInMs,
       },
     }));
-    const ticket = formatTicket({
-      protocol: PROTOCOL,
-      address: h.file.address,
-      name: h.file.name,
-      founder: h.file.founder,
-      private: h.file.private,
-      invitation,
-      admitters: [{ peer: h.admission.peerId, addrs: [...new Set([...h.admission.addresses(), ...admitAddrs])] }],
-      bootstrap: [...new Set([...addressesOf(h.peer), ...bootstrap, ...h.file.bootstrap])],
-      secret: Buffer.from(key.raw).toString('base64url'),
-    });
-    return { invitation, ticket };
+    return { invitation, ticket: formatTicket(ticketFor(invitation)) };
   }
 
   /** Revoke one of this member's invitations, so its ticket admits nobody more. */
@@ -905,6 +923,7 @@ export class BitbreakNode {
 
   /** Stop the node: its handlers, which give back the tasks they hold, then its log, its network and its storage. */
   async stop(): Promise<void> {
+    this.stopping.abort();
     return this.serial(async () => {
       if (this.stopped) return;
       await this.worker.stop();
@@ -1001,8 +1020,15 @@ export class BitbreakNode {
    * Ask the ticket's admitters to admit this node's key, until one admits it. A pending request is
    * sent again every 2 s until `approvalTimeoutMs` has passed. The request is signed by the ticket's
    * secret and the member key, and sent from this node's transport key, whose peer id it binds.
+   * Stops waiting when `signal` aborts.
    */
-  private async redeem(t: Ticket, name: string | undefined, approvalTimeoutMs: number): Promise<Hash> {
+  private async redeem(
+    t: Ticket,
+    name: string | undefined,
+    approvalTimeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<Hash> {
+    const stopped = () => new Error('the node has stopped');
     const enc = this.dataDir.loadOrCreateEncryptionKey();
     const privateKey = await loadOrCreateLibp2pKey(this.dataDir.transportKeyFile, this.logger);
     const peer = await transportPeerId(this.dataDir, this.logger);
@@ -1030,10 +1056,12 @@ export class BitbreakNode {
     const deadline = Date.now() + approvalTimeoutMs;
     let pending: string | null = null;
     for (;;) {
+      if (signal.aborted) throw stopped();
       let answer;
       try {
-        answer = await requestAdmission({ privateKey, ticket: t, requests });
+        answer = await requestAdmission({ privateKey, ticket: t, requests, signal });
       } catch (err) {
+        if (signal.aborted) throw stopped();
         // Once the admitter has the request, a lost connection waits like a pending answer.
         if (pending === null || Date.now() >= deadline) throw err;
       }
@@ -1051,7 +1079,7 @@ export class BitbreakNode {
           rule: 'admission-pending',
           details: { request: pending },
         });
-      await new Promise((r) => setTimeout(r, Math.min(RESEND_MS, Math.max(0, deadline - Date.now()))));
+      await sleep(Math.min(RESEND_MS, Math.max(0, deadline - Date.now())), undefined, { signal }).catch(() => {});
     }
   }
 
@@ -1294,6 +1322,20 @@ function duration(ms: unknown, name: string): number {
   return ms;
 }
 
+/** Loopback and link-local multiaddrs: they reach a node only from its own host or network link. */
+const LOCAL_ADDRESS = /^\/(ip4\/(127\.|169\.254\.)|ip6\/(::1\/|fe80:)|ip6zone\/|dns[46]?\/localhost\/)/i;
+
+/**
+ * A ticket's list of addresses, at most MAX_ADDRESSES, each once: the host's own, the public ones
+ * the inviter gave, then `more`. The public ones always fit, so the host's own make room for them.
+ */
+function ticketAddresses(own: string[], given: string[], more: string[] = []): string[] {
+  const out = new Set<string>();
+  for (const a of own) if (out.size < MAX_ADDRESSES - given.length && !given.includes(a)) out.add(a);
+  for (const a of [...given, ...more]) if (out.size < MAX_ADDRESSES) out.add(a);
+  return [...out];
+}
+
 /**
  * Multiaddrs for a ticket, each ending in `/p2p/<peer>` of the host they reach. An address without
  * a peer id gets it; one that names another peer, or isn't a multiaddr, is `bad_request`.
@@ -1302,6 +1344,7 @@ function withPeerId(addrs: unknown, peer: string, name: string): string[] {
   if (addrs === undefined) return [];
   const bad = (why: string) => new BitbreakError('bad_request', `${name}: ${why}`, { rule: 'invalid-address' });
   if (!Array.isArray(addrs)) throw bad('expected a list of multiaddrs');
+  if (addrs.length > MAX_ADDRESSES) throw bad(`a ticket holds at most ${MAX_ADDRESSES} addresses`);
   return addrs.map((a) => {
     if (typeof a !== 'string') throw bad('expected a list of multiaddrs');
     try {

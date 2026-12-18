@@ -131,7 +131,7 @@ Every call that writes returns the new entry's hash, or throws a `BitbreakError`
 | `createNode({ dataDir, network?, logger?, trust? })` | Start a node, making its member key on first start. See [Options](#options). | |
 | `node.key` | This node's member key | |
 | `node.found({ name, private? })` | Create a colony: a new log and its genesis, and in a private colony the first content key. `private` lets only members' nodes connect and encrypts bodies and blocks. Returns the colony view. | Anyone |
-| `node.invite({ role?, uses?, expiresInMs?, untilInMs?, approval?, publicAddrs?, publicAdmitAddrs? })` | Write an invitation with a new ticket key: as a founding member during founding, as a member afterwards. Defaults: one use, 24 h to redeem, manual approval, no end. `role` must be one the charter defines; `untilInMs` ends the membership. Returns `{ invitation, ticket }`. | During founding, a founding member; afterwards, the charter's `invite` set |
+| `node.invite({ role?, uses?, expiresInMs?, untilInMs?, approval?, publicAddrs?, publicAdmitAddrs? })` | Write an invitation with a new ticket key: as a founding member during founding, as a member afterwards. Defaults: one use, 24 h to redeem, manual approval, no end. `role` must be one the charter defines; `untilInMs` ends the membership, counted from the invitation, so the ticket admits nobody once it has passed. Returns `{ invitation, ticket }`. | During founding, a founding member; afterwards, the charter's `invite` set |
 | `node.uninvite(invitation)` | Revoke an invitation, so its ticket admits nobody more | Its author |
 | `node.open(ticket, { name?, approvalTimeoutMs?, timeoutMs? })` | Redeem a ticket: be admitted by the inviter's node, waiting up to 10 min for its approval, then sync the log, within 30 s by default. Returns the colony view. Still pending: `wrong_state` (`admission-pending`) with `details.request`; call it again to go on waiting. | A ticket's holder |
 | `node.admissions()`, `node.admit(id)`, `node.refuse(id)` | The admission requests waiting at this node, and admitting or refusing one. `admit` writes `member.admit`. | The inviter |
@@ -338,7 +338,7 @@ A refused call throws a `BitbreakError` with a `code`, the `rule` that refused i
 | Code | When |
 |---|---|
 | `not_allowed` | The member may not write the entry, such as `not-a-signer` or `not-judge`, or the inviter's node refused a ticket, such as `bad-ticket` or `admission-refused` |
-| `wrong_state` | The colony, task, version or invitation doesn't allow it now, such as `colony-ended`, `invitation-used`, `ticket-expired`, `admission-pending`, or `not-accepted` for a result read too early |
+| `wrong_state` | The colony, task, version or invitation doesn't allow it now, such as `colony-ended`, `invitation-used`, `ticket-expired`, `membership-ended`, `admission-pending`, or `not-accepted` for a result read too early |
 | `invalid_reference` | The call names an entry the colony doesn't have, or one of the wrong kind |
 | `invalid_rules` | A proposed charter's rules block doesn't parse |
 | `bad_request` | The arguments are malformed: an entry's schema, a ticket (`invalid-ticket`), an address, a cursor or a filter |
