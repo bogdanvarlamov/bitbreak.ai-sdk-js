@@ -3,7 +3,11 @@
 // host, removal, expiry of a membership, and that every node computes the same state.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { noise } from '@libp2p/noise';
+import { tcp } from '@libp2p/tcp';
+import { yamux } from '@libp2p/yamux';
 import { multiaddr } from '@multiformats/multiaddr';
+import { createLibp2p } from 'libp2p';
 import { openLog } from '../src/network.js';
 import { parseTicket, type BitbreakNode, type Hash } from '../src/index.js';
 import {
@@ -58,6 +62,7 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
   let d: BitbreakNode; // admitted for a few seconds
   let e: BitbreakNode; // whose requests are refused, stopped while it waits for approval
   let f: BitbreakNode; // admitted by hand, never opens the colony
+  let g: BitbreakNode; // admitted right after a burst of connections to A's admission host
   let outsider: TestPeer | undefined;
   /** Every ticket the tests made, so no log line can hold one. */
   const tickets: string[] = [];
@@ -68,12 +73,14 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
   };
 
   before(async () => {
-    [a, b, c, d, e, f] = await Promise.all(['ms-a', 'ms-b', 'ms-c', 'ms-d', 'ms-e', 'ms-f'].map((n) => startNode(n)));
+    [a, b, c, d, e, f, g] = await Promise.all(
+      ['ms-a', 'ms-b', 'ms-c', 'ms-d', 'ms-e', 'ms-f', 'ms-g'].map((n) => startNode(n)),
+    );
     await a.found({ name: 'members only', private: true });
   });
   after(async () => {
     await stopPeers(outsider);
-    await stopNodes(a, b, c, d, e, f);
+    await stopNodes(a, b, c, d, e, f, g);
   });
 
   test('a ticket with automatic approval admits its holder at once, which then joins', T, async () => {
@@ -137,6 +144,39 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
     await assert.rejects(b.uninvite(expired.invitation), refused('not_allowed', 'not-inviter'));
   });
 
+  test('a request right after a burst of connections from the same host is still answered', T, async () => {
+    // The admission host takes at most 5 new connections a second from one host, and every node here
+    // is on loopback, as every joiner is behind a tunnel. Twelve connections at once exceed that in
+    // whichever second they land, so the request that follows is turned away until the limit clears.
+    const { ticket } = await invite({ approval: 'auto' });
+    const target = multiaddr(
+      (await a.status()).admission!.addresses.find((x) => x.includes('/tcp/') && !x.includes('/ws'))!,
+    );
+    const clients = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        createLibp2p({
+          addresses: { listen: [] },
+          transports: [tcp()],
+          connectionEncrypters: [noise()],
+          streamMuxers: [yamux()],
+        } as any),
+      ),
+    );
+    try {
+      const dials = await Promise.allSettled(
+        clients.map((x: any) => x.dial(target, { signal: AbortSignal.timeout(5000) })),
+      );
+      assert.ok(
+        dials.some((r) => r.status === 'rejected'),
+        'the admission host turned some of the burst away',
+      );
+      const opened = await g.open(ticket, { name: 'G' });
+      assert.ok(opened.admitted.some((m) => m.key === g.key));
+    } finally {
+      await Promise.all(clients.map((x: any) => x.stop().catch(() => {})));
+    }
+  });
+
   test("with manual approval the request waits in the inviter's needs until it is admitted or refused", T, async () => {
     const { ticket } = await invite();
     const opening = c.open(ticket, { name: 'C', approvalTimeoutMs: 60000 });
@@ -163,12 +203,8 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
   });
 
   test('a waiting request ends once its ticket admits nobody more, and stop() ends the wait', T, async () => {
-    // The admission host takes at most 5 connections a second from one host (libp2p's
-    // inboundConnectionThreshold), and every node here is on loopback, so requests come spaced.
-    const pause = () => new Promise((r) => setTimeout(r, 1100));
     /** E's request on a ticket, which waits for approval. */
     const pendingId = async (ticket: string) => {
-      await pause();
       const err: any = await e.open(ticket, { approvalTimeoutMs: 0 }).then(
         () => null,
         (x) => x,
@@ -179,11 +215,9 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
     // Two requests on a one-use ticket: once one is admitted, the other is refused, not kept waiting.
     const once = await invite();
     const fromE = await pendingId(once.ticket);
-    await pause();
     await assert.rejects(f.open(once.ticket, { approvalTimeoutMs: 0 }), refused('wrong_state', 'admission-pending'));
     const fromF = a.admissions().find((r) => r.key === f.key)!.id;
     await a.admit(fromF);
-    await pause();
     await assert.rejects(e.open(once.ticket, { approvalTimeoutMs: 0 }), refused('wrong_state', 'invitation-used'));
     assert.deepEqual(
       a.admissions().map((r) => r.id),
@@ -202,7 +236,6 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
 
     // Stopping the node doesn't wait for the inviter's approval.
     const waiting = await invite();
-    await pause();
     const outcome = e.open(waiting.ticket, { approvalTimeoutMs: 60000 }).then(
       () => null,
       (x: Error) => x,
@@ -276,7 +309,7 @@ describe('membership through invitation tickets', { concurrency: false }, () => 
 
   test('no log line holds a ticket or its secret', () => {
     const secrets = tickets.flatMap((t) => [t, parseTicket(t).secret]);
-    for (const n of [a, b, c, d, e, f])
+    for (const n of [a, b, c, d, e, f, g])
       for (const line of logLines(n))
         for (const s of secrets) assert.ok(!line.includes(s), `a log line holds a ticket`);
   });

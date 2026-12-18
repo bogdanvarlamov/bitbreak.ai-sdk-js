@@ -12,6 +12,7 @@
 // or refuses it (manual approval). A pending requester sends the same request again until it is
 // answered. Tickets, their secrets and signatures are never logged.
 import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { privateKeyFromRaw, publicKeyFromRaw } from '@libp2p/crypto/keys';
 import { noise } from '@libp2p/noise';
 import { tcp } from '@libp2p/tcp';
@@ -33,6 +34,21 @@ const MAX_ANSWER_BYTES = 16 * 1024;
 const READ_TIMEOUT_MS = 10_000;
 const MAX_CONNECTIONS = 16;
 const DIAL_TIMEOUT_MS = 10_000;
+/**
+ * The most new connections a second the admission host accepts from one remote host (libp2p's
+ * `inboundConnectionThreshold`, at its default). It protects an internet-facing host. Behind a tunnel
+ * every connection arrives from the tunnel's local address, so the limit applies to all requesters
+ * together, and a requester that is turned away tries again (UNREACHABLE_RETRY_MS).
+ */
+const INBOUND_CONNECTIONS_PER_SECOND = 5;
+/**
+ * How long a requester keeps trying when no admitter answers: a connection the admission host
+ * refused for exceeding its limit on new connections, a reset or a timeout. Answers, refusals
+ * included, are never retried. Waits double from RETRY_FIRST_MS up to RETRY_MAX_MS.
+ */
+const UNREACHABLE_RETRY_MS = 8_000;
+const RETRY_FIRST_MS = 250;
+const RETRY_MAX_MS = 2_000;
 
 /** A member's OrbitDB identity as a request carries it: what verifying it needs. */
 export type MemberIdentity = MemberIdentityDoc;
@@ -117,7 +133,7 @@ export async function startAdmissionHost(o: AdmissionHostOptions): Promise<Admis
     transports: [tcp(), webSockets()],
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
-    connectionManager: { maxConnections: MAX_CONNECTIONS },
+    connectionManager: { maxConnections: MAX_CONNECTIONS, inboundConnectionThreshold: INBOUND_CONNECTIONS_PER_SECOND },
   } as any);
   await node.handle(
     ADMIT_PROTOCOL,
@@ -191,9 +207,11 @@ export interface RequestAdmissionOptions {
 }
 
 /**
- * Ask the ticket's admitters, one address after another, until one answers. Each attempt uses a
- * short-lived libp2p client that is stopped afterwards. Throws `block_not_found`
- * (`admitter-unreachable`) when none answers.
+ * Ask the ticket's admitters, one address after another, until one answers. When a whole pass gets
+ * no answer, it tries again after a growing wait, for up to UNREACHABLE_RETRY_MS: an admission host
+ * turns away new connections from one host past INBOUND_CONNECTIONS_PER_SECOND, and that clears
+ * within a second. The attempts use a short-lived libp2p client that is stopped afterwards. Throws
+ * `block_not_found` (`admitter-unreachable`) when none answers in that time.
  */
 export async function requestAdmission(o: RequestAdmissionOptions): Promise<AdmissionAnswer> {
   const client: any = await createLibp2p({
@@ -203,32 +221,40 @@ export async function requestAdmission(o: RequestAdmissionOptions): Promise<Admi
     connectionEncrypters: [noise()],
     streamMuxers: [yamux()],
   } as any);
-  const errors: string[] = [];
+  let errors: string[];
+  const giveUpAt = Date.now() + UNREACHABLE_RETRY_MS;
+  let wait = RETRY_FIRST_MS;
   try {
-    for (const admitter of o.ticket.admitters) {
-      const request = o.requests.get(admitter.peer);
-      if (!request) continue;
-      for (const addr of admitter.addrs) {
-        if (o.signal?.aborted) break;
-        try {
-          const ma = multiaddr(addr.includes('/p2p/') ? addr : `${addr}/p2p/${admitter.peer}`);
-          const signal = o.signal
-            ? AbortSignal.any([o.signal, AbortSignal.timeout(DIAL_TIMEOUT_MS)])
-            : AbortSignal.timeout(DIAL_TIMEOUT_MS);
-          const stream = await client.dialProtocol(ma, ADMIT_PROTOCOL, { signal });
-          stream.send(new TextEncoder().encode(JSON.stringify(request)));
-          await stream.close();
-          const answer = JSON.parse(
-            new TextDecoder().decode(await readAll(stream, MAX_ANSWER_BYTES, READ_TIMEOUT_MS, o.signal)),
-          );
-          if (isAnswer(answer)) return answer;
-          errors.push(`${addr}: not an admission answer`);
-        } catch (err: any) {
-          errors.push(`${addr}: ${err.message}`);
-        } finally {
-          await client.hangUp(multiaddr(addr)).catch(() => {});
+    for (;;) {
+      errors = [];
+      for (const admitter of o.ticket.admitters) {
+        const request = o.requests.get(admitter.peer);
+        if (!request) continue;
+        for (const addr of admitter.addrs) {
+          if (o.signal?.aborted) break;
+          try {
+            const ma = multiaddr(addr.includes('/p2p/') ? addr : `${addr}/p2p/${admitter.peer}`);
+            const signal = o.signal
+              ? AbortSignal.any([o.signal, AbortSignal.timeout(DIAL_TIMEOUT_MS)])
+              : AbortSignal.timeout(DIAL_TIMEOUT_MS);
+            const stream = await client.dialProtocol(ma, ADMIT_PROTOCOL, { signal });
+            stream.send(new TextEncoder().encode(JSON.stringify(request)));
+            await stream.close();
+            const answer = JSON.parse(
+              new TextDecoder().decode(await readAll(stream, MAX_ANSWER_BYTES, READ_TIMEOUT_MS, o.signal)),
+            );
+            if (isAnswer(answer)) return answer;
+            errors.push(`${addr}: not an admission answer`);
+          } catch (err: any) {
+            errors.push(`${addr}: ${err.message}`);
+          } finally {
+            await client.hangUp(multiaddr(addr)).catch(() => {});
+          }
         }
       }
+      if (o.signal?.aborted || errors.length === 0 || Date.now() + wait > giveUpAt) break;
+      await sleep(wait, undefined, { signal: o.signal }).catch(() => {});
+      wait = Math.min(wait * 2, RETRY_MAX_MS);
     }
   } finally {
     await client.stop().catch(() => {});
