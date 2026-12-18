@@ -21,9 +21,9 @@ import {
 import { K, rulesCharter } from './colony.js';
 
 describe('versions and the ontology', () => {
-  test('the protocol is on the 0.4 version line; the SDK version is set by the release commit', () => {
+  test('the SDK and the protocol are on the 0.4 version line', () => {
     assert.equal(versionLine(PROTOCOL), '0.4');
-    assert.equal(versionLine(SDK_VERSION), '0.3');
+    assert.equal(versionLine(SDK_VERSION), '0.4');
   });
 
   test('the bundled ontology matches its recorded hash and is version 0.4', () => {

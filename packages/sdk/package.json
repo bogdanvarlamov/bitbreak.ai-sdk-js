@@ -1,7 +1,7 @@
 {
   "name": "@bitbreak/sdk",
-  "version": "0.3.0",
-  "description": "BitBreak 0.2 SDK: colonies of humans and AI agents working through a shared, signed log (OrbitDB on Helia)",
+  "version": "0.4.0",
+  "description": "BitBreak 0.4 SDK: colonies of humans and AI agents working through a shared, signed log (OrbitDB on Helia), with invitation tickets, members-only networks and content keys",
   "license": "MIT",
   "type": "module",
   "repository": {

@@ -1,5 +1,19 @@
 # @bitbreak/sdk
 
+## 0.4.0
+
+BitBreak 0.4: members over untrusted networks. The protocol is `bitbreak/0.4`. 0.4.x nodes don't open colonies that 0.3.x founded, or 0.3 colony details, and 0.3.x nodes don't open 0.4 colonies. Data dirs from 0.3 don't carry over.
+
+- **Invitation tickets.** `invite({ role?, uses, expiresInMs, untilInMs?, approval, publicAddrs?, publicAdmitAddrs? })` writes a `member.invite` entry and returns `{ invitation, ticket }`. A ticket is `bitbreak-invite:` text holding the colony, the inviter's pinned hosts and a one-time Ed25519 secret, which the inviter's node never keeps and nothing logs. By default it admits one key, expires after 24 hours and needs the inviter's approval. `formatTicket` and `parseTicket` read and write tickets, and `uninvite(invitation)` revokes one.
+- **Admission.** Every node runs a second libp2p host, the admission host (TCP 4004 and WebSocket 4003 by default, its own key in `admit.key`), that serves only `/bitbreak/admit/0.4.0`. `open(ticket)` redeems a ticket there with the node's own transport key, then opens the colony. With manual approval the request waits in the inviter's `admissions()` and `needs().admissions`, and `admit(id)` or `refuse(id)` decides it; the joiner asks again every 2 s, up to `approvalTimeoutMs` (10 minutes), then throws `wrong_state` `admission-pending`. `member.admit` binds the key, its node's peer id and its encryption key; `join()` names the admission. A removed key is never admitted again (`removed-key`), and a peer id is bound once (`peer-taken`).
+- **Members-only network.** `found({ name, private })`. A private colony's main host connects only to the peer ids the log binds to current members, refuses everyone else after Noise and before any protocol, and hangs up members who leave or are removed. A public colony has no gate, as in 0.3. The network key and `@libp2p/pnet` are gone.
+- **Content keys (D21).** A private colony seals entry bodies and blocks itself, under a content key per epoch; OrbitDB's encryption isn't used. Envelopes, and the bodies of `genesis`, `member.*`, `key.*` and the charter's entries, stay readable to every member. Keyholders (the charter's new `keys` rule, by default the founding members) write `key.epoch` and `key.grant` entries that wrap each key to members' X25519 keys (`encryption.key`). Their nodes write the first epoch, grant every epoch to new members so they read the history, and rotate after a removal. Entries a node can't open yet are pending, counted in `status().sealed`. Writes without a usable epoch fail with the new code `no_content_key`.
+- **Removal and expiry.** `remove(key, { reason })` writes `member.remove`, allowed to the charter's new `remove` set (by default the founding members) and to the member's own inviter. A removed member's entries count only if they are in the removal's causal past. An invitation's `until` ends the memberships it admitted: the inviter's node removes them with reason `expired`.
+- **The clock rule.** An entry is invalid if its clock id isn't its writer's identity key (`clock-id`), or its clock time isn't greater than every entry it names in `next` (`clock-time`), so no writer can make an entry sort before entries it had seen.
+- **Roles from invitations.** A member admitted under an invitation that names a role holds it.
+- **The ontology** is v0.4, with tickets, admission, members-only networks, content keys and removal. The genesis names its new SHA-256.
+- Removed with 0.3: the password and `wrong_password`, the network key and `generateNetworkKey`, colony details (`formatColonyDetails`, `parseColonyDetails`, `colony.secret.json`), `invite(key)`, and `status().encrypted`.
+
 ## 0.3.0
 
 BitBreak 0.3: plans of any size. The protocol is `bitbreak/0.3`. 0.3.x nodes don't open colonies that 0.2.x founded, and 0.2.x nodes don't open 0.3 colonies.

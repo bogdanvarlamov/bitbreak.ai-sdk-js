@@ -2,7 +2,7 @@
 // one works with every 0.4.x release of the others. The protocol version names that line, and every
 // colony's genesis records it.
 
-export const SDK_VERSION = '0.3.0';
+export const SDK_VERSION = '0.4.0';
 
 /** The protocol version this SDK implements. A node opens only colonies whose genesis names it. */
 export const PROTOCOL = 'bitbreak/0.4';
