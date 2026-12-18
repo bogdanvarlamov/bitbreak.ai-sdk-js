@@ -26,9 +26,9 @@ describe('versions and the ontology', () => {
     assert.equal(versionLine(SDK_VERSION), '0.3');
   });
 
-  test('the bundled ontology matches its recorded hash and is version 0.3', () => {
+  test('the bundled ontology matches its recorded hash and is version 0.4', () => {
     assert.equal(ontologyHash(), ONTOLOGY_SHA256);
-    assert.match(ontologyText(), /\*\*Version:\*\* 0\.3/);
+    assert.match(ontologyText(), /\*\*Version:\*\* 0\.4/);
   });
 });
 
