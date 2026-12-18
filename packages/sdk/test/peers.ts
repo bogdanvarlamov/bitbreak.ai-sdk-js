@@ -1,5 +1,7 @@
 // Real peers for integration tests: Helia, libp2p and OrbitDB on loopback, with free ports and no
-// LAN discovery. Several run in one process, each with its own data dir.
+// LAN discovery. Several run in one process, each with its own data dir. Nodes join colonies with
+// tickets, as people do.
+import { multiaddr } from '@multiformats/multiaddr';
 import { DataDir } from '../src/datadir.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from '../src/network.js';
 import { resolveOptions, type Logger, type NodeOptions } from '../src/options.js';
@@ -10,6 +12,7 @@ import {
   type BitbreakNode,
   type ColonyState,
   type Hash,
+  type InviteOptions,
   type Key,
 } from '../src/index.js';
 import { tmpDir } from './colony.js';
@@ -24,6 +27,16 @@ export function testLogger(label: string): Logger & { lines: string[] } {
   return { lines, debug: out('debug'), info: out('info'), warn: out('warn'), error: out('error') };
 }
 
+/** Network options for a test node: loopback, free ports for both hosts, no LAN discovery. */
+export const LOOPBACK = {
+  mdns: false,
+  tcpPort: 0,
+  wsPort: 0,
+  admitTcpPort: 0,
+  admitWsPort: 0,
+  listenHost: '127.0.0.1',
+};
+
 export interface TestPeer {
   name: string;
   dataDir: DataDir;
@@ -33,15 +46,12 @@ export interface TestPeer {
 
 export async function startPeer(
   name: string,
-  { networkKey = null, bootstrap = [] }: { networkKey?: string | null; bootstrap?: string[] } = {},
+  { private: isPrivate = false, bootstrap = [] }: { private?: boolean; bootstrap?: string[] } = {},
 ): Promise<TestPeer> {
   const dataDir = DataDir.open(tmpDir(name));
   const key = await dataDir.memberKey();
-  const { network } = resolveOptions({
-    dataDir: dataDir.path,
-    network: { mdns: false, tcpPort: 0, wsPort: 0, listenHost: '127.0.0.1' },
-  });
-  const peer = await createPeer({ dataDir, network, networkKey, bootstrap, logger: testLogger(name) });
+  const { network } = resolveOptions({ dataDir: dataDir.path, network: LOOPBACK });
+  const peer = await createPeer({ dataDir, network, private: isPrivate, bootstrap, logger: testLogger(name) });
   return { name, dataDir, key, peer };
 }
 
@@ -52,6 +62,13 @@ export function tcpAddress(p: TestPeer): string {
   return a;
 }
 
+/** Let private-colony peers through each other's gate, then connect each later one to the first. */
+export async function connectPeers(first: TestPeer, ...others: TestPeer[]) {
+  const all = [first, ...others];
+  for (const p of all) for (const q of all) if (p !== q) p.peer.allowed?.add(q.peer.ipfs.libp2p.peerId.toString());
+  for (const p of others) await p.peer.ipfs.libp2p.dial(multiaddr(tcpAddress(first)));
+}
+
 export async function stopPeers(...peers: Array<TestPeer | undefined>) {
   await Promise.all(peers.filter((p) => p !== undefined).map((p) => stopPeer(p.peer).catch(() => {})));
 }
@@ -60,11 +77,11 @@ export async function stopPeers(...peers: Array<TestPeer | undefined>) {
 export function startNode(
   name: string,
   dataDir = tmpDir(name),
-  extra: Pick<NodeOptions, 'trust' | 'logger'> = {},
+  extra: Pick<NodeOptions, 'trust' | 'logger' | 'network'> = {},
 ): Promise<BitbreakNode> {
   return createNode({
     dataDir,
-    network: { mdns: false, tcpPort: 0, wsPort: 0, listenHost: '127.0.0.1' },
+    network: LOOPBACK,
     logger: testLogger(name),
     ...extra,
   });
@@ -75,24 +92,44 @@ export async function stopNodes(...nodes: Array<BitbreakNode | undefined>) {
 }
 
 /**
- * Two nodes in a new private colony: A founds it, and B opens it and joins as a founding member.
- * With a charter text, both sign it into force, so the colony is active.
+ * Two nodes in a new private colony: A founds it, and B redeems a ticket with automatic approval,
+ * opens the colony and joins as a founding member. With a charter text, both sign it into force, so
+ * the colony is active.
  */
 export async function twoFounders(
   prefix: string,
-  { charter, password }: { charter?: string; password?: string } = {},
+  { charter, private: isPrivate = true }: { charter?: string; private?: boolean } = {},
 ): Promise<{ a: BitbreakNode; b: BitbreakNode; dirs: { a: string; b: string } }> {
   const dirs = { a: tmpDir(`${prefix}-a`), b: tmpDir(`${prefix}-b`) };
   const a = await startNode(`${prefix}-a`, dirs.a);
   const b = await startNode(`${prefix}-b`, dirs.b);
-  await a.found({ name: prefix, private: true, password });
-  const { details } = await a.invite(b.key);
-  await b.open(details);
-  await b.join();
+  await a.found({ name: prefix, private: isPrivate });
+  await bringIn(a, b);
   await until(async () => (await a.colony()).foundingMembers.includes(b.key), 30000, `${prefix}: A to see B join`);
   if (charter !== undefined) await signCharter(a, b, charter);
   return { a, b, dirs };
 }
+
+/**
+ * `inviter` invites with automatic approval, and `joiner` redeems the ticket, opens the colony and
+ * joins. Returns the invitation and the ticket.
+ */
+export async function bringIn(
+  inviter: BitbreakNode,
+  joiner: BitbreakNode,
+  opts: InviteOptions = {},
+): Promise<{ invitation: Hash; ticket: string }> {
+  const t = await inviter.invite({ approval: 'auto', ...opts });
+  await joiner.open(t.ticket);
+  await joiner.join();
+  return t;
+}
+
+/** Whether a node's state holds `key` as an admitted key or a member. */
+export const admitted = (n: BitbreakNode, key: Key): boolean => {
+  const s = stateOf(n).members.get(key)?.state;
+  return s === 'admitted' || s === 'member';
+};
 
 /** A proposes a charter, both sign it, and both nodes see it in force. Returns the version. */
 export async function signCharter(a: BitbreakNode, b: BitbreakNode, text: string): Promise<Hash> {

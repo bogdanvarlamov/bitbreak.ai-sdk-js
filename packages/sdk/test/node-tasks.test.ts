@@ -169,7 +169,7 @@ describe('records and blocks', { concurrency: false }, () => {
   let a: BitbreakNode;
   let b: BitbreakNode;
 
-  before(async () => ({ a, b } = await twoFounders('blocks', { charter: CHARTER, password: 'colony words' })));
+  before(async () => ({ a, b } = await twoFounders('blocks', { charter: CHARTER })));
   after(() => stopNodes(a, b));
 
   test('a member writes a record of a colony kind, addressed to a member and naming an earlier entry', T, async () => {
@@ -185,10 +185,10 @@ describe('records and blocks', { concurrency: false }, () => {
     await assert.rejects(a.record('rec:test/note', 'text' as any), refused('bad_request', 'schema:body'));
   });
 
-  test('blocks are stored encrypted, fetched from another node by CID, and missing ones time out', T, async () => {
+  test('blocks are fetched from another node by CID, and missing ones time out', T, async () => {
     const cid = await a.putBlock('block text');
     assert.equal(new TextDecoder().decode(await b.getBlock(cid)), 'block text');
-    await assert.rejects(getBytes((a as any).held.peer.ipfs, cid), refused('wrong_password', 'password-required'));
+    assert.equal(new TextDecoder().decode(await getBytes((a as any).held.peer.ipfs, cid)), 'block text');
     const missing = CID.create(1, raw.code, await sha256.digest(randomBytes(16))).toString();
     await assert.rejects(b.getBlock(missing, { timeoutMs: 1000 }), refused('block_not_found', 'block-not-found'));
     await assert.rejects(b.getBlock('not a cid'), refused('bad_request', 'invalid-cid'));

@@ -25,12 +25,12 @@ describe('founding to closure on three nodes', { concurrency: false }, () => {
   });
   after(() => stopNodes(f, c, m));
 
-  test('a founder founds a private colony and invites a co-founder, who opens it and joins', T, async () => {
+  test('a founder founds a private colony and invites a co-founder, who redeems the ticket and joins', T, async () => {
     assert.equal((await c.status()).colony, null, "the co-founder's node made its key before any colony existed");
-    await f.found({ name: 'essays', private: true, password: 'words we share' });
-    const { invitation, details } = await f.invite(c.key);
-    assert.equal((await c.open(details)).state, 'founding');
-    await until(async () => (await c.needs()).invitation?.hash === invitation, 30000, 'C to see its invitation');
+    await f.found({ name: 'essays', private: true });
+    const { invitation, ticket } = await f.invite({ approval: 'auto' });
+    assert.equal((await c.open(ticket)).state, 'founding');
+    assert.equal((await c.needs()).admission?.invitation, invitation);
     await c.join({ name: 'Co-founder' });
     await until(async () => (await f.colony()).foundingMembers.includes(c.key), 30000, 'F to see C join');
     assert.deepEqual((await c.colony()).foundingMembers, [f.key, c.key]);
@@ -68,12 +68,12 @@ describe('founding to closure on three nodes', { concurrency: false }, () => {
   });
 
   test('the co-founder invites a third member, who joins by accepting the charter', T, async () => {
-    // The co-founder's details name its own node and the founder's, so M dials both. A member that
+    // The co-founder's ticket names its own node and the founder's, so M dials both. A member that
     // the founder invites finds the others through the colony's topic (discovery.test.ts).
-    const { invitation, details } = await c.invite(m.key);
-    await m.open(details);
-    await until(async () => (await m.needs()).invitation?.hash === invitation, 30000, 'M to see its invitation');
-    assert.equal((await m.needs()).invitation?.as, 'member', 'founding membership closed with the charter');
+    const { ticket } = await c.invite({ approval: 'auto' });
+    await m.open(ticket);
+    const admission = (await m.needs()).admission!;
+    assert.equal(admission.as, 'member', 'founding membership closed with the charter');
     const join = await m.join({ name: 'Member' });
     await synced([f, c], join, 'every node to replay the join');
     const charter = stateOf(f).charter;
@@ -83,7 +83,7 @@ describe('founding to closure on three nodes', { concurrency: false }, () => {
       assert.equal(col.members.find((x) => x.key === m.key)?.founding, false);
     }
     const [entry] = await f.entries({ kind: 'member.join', signer: m.key });
-    assert.deepEqual(entry.refs, { invitation, charter }, 'the join accepts the charter in force');
+    assert.deepEqual(entry.refs, { admission: admission.hash, charter }, 'the join accepts the charter in force');
   });
 
   test('the members run a plan to completion, and the founder replaces a task that got stuck', T, async () => {

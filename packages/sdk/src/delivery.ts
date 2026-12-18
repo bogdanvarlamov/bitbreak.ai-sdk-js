@@ -9,7 +9,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getBytes, pin, putBytes } from './blocks.js';
-import type { Cipher } from './cipher.js';
 import type { DeliveryMethod, DeliveryOutcome, DeliverySpec } from './results.js';
 
 export const METHODS: DeliveryMethod[] = ['auto', 'inline', 'ipfs', 'local', 'git', 's3', 'none'];
@@ -92,16 +91,14 @@ const EXT: Record<string, string> = {
 
 export interface DeliverContext {
   ipfs: any;
-  /** The colony cipher, when the colony has a password. */
-  cipher: Cipher | null;
   inlineMaxBytes: number;
   outputDir: string;
   warn: (m: string) => void;
 }
 
-async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array, cipher: Cipher | null) {
+async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array) {
   try {
-    const got = Buffer.from(await getBytes(ipfs, cid, { cipher }));
+    const got = Buffer.from(await getBytes(ipfs, cid));
     if (!got.equals(Buffer.from(expected)))
       return { ok: false, error: 'round-trip mismatch: fetched bytes differ from what was written' };
     return { ok: true };
@@ -139,8 +136,8 @@ export async function deliver(
     res.inline = true;
     res.bytes = out.bytes.length;
   } else {
-    const cid = await putBytes(ctx.ipfs, out.bytes, { cipher: ctx.cipher });
-    const verified = await verifyRoundTrip(ctx.ipfs, cid, out.bytes, ctx.cipher);
+    const cid = await putBytes(ctx.ipfs, out.bytes);
+    const verified = await verifyRoundTrip(ctx.ipfs, cid, out.bytes);
     let pinned = false;
     try {
       pinned = await pin(ctx.ipfs, cid);
@@ -148,7 +145,6 @@ export async function deliver(
       ctx.warn(`could not pin result block for task ${task.label} (${err.message})`);
     }
     res.artifact_cid = cid;
-    if (ctx.cipher) res.encrypted = true;
     res.bytes = out.bytes.length;
     res.detail = `block=${cid} (${out.bytes.length}B)`;
     res.pinned = pinned;

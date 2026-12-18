@@ -57,7 +57,7 @@ export function build(ops: Op[], found: boolean): TestColony {
   const c = new TestColony();
   if (found) {
     const { charter } = c.found([K[1]], TEXTS[0]);
-    c.join(K[2], c.invite(K[0], K[2], 'member'), charter);
+    c.member(K[0], K[2], 'member', charter);
   } else c.genesis();
 
   for (const o of ops) {
@@ -72,24 +72,35 @@ export function build(ops: Op[], found: boolean): TestColony {
 
     switch (o.op) {
       case 0: {
-        const outsiders = K.filter((k) => !members.includes(k));
-        const target = honest ? (pick(outsiders, o.b) ?? anyKey) : K[o.b % K.length];
         const by = honest
           ? (pick(
               [...st.members.values()].filter((m) => m.active && m.founding).map((m) => m.key),
               o.c,
             ) ?? signer)
           : signer;
-        c.invite(by, target, honest ? (founding ? 'founding' : 'member') : o.c % 2 ? 'founding' : 'member');
+        const as = honest ? (founding ? 'founding' : 'member') : o.c % 2 ? 'founding' : 'member';
+        c.invite(by, { as, uses: 1 + (o.b % 2) });
         break;
       }
       case 1: {
-        const open = [...st.invitations.values()].filter((i) => !i.used && !members.includes(i.key));
-        const inv = honest ? pick(open, o.b) : undefined;
-        if (inv) c.join(inv.key, inv.hash, founding ? undefined : (st.charter ?? undefined));
-        else {
+        const outsiders = K.filter((k) => !st.members.has(k));
+        const waiting = [...st.admissions.values()].filter(
+          (x) => !x.joined && st.members.get(x.key)?.state === 'admitted',
+        );
+        if (honest && waiting.length && o.c % 2) {
+          const adm = pick(waiting, o.b)!;
+          c.join(adm.key, adm.hash, founding ? undefined : (st.charter ?? undefined));
+        } else if (honest) {
+          const open = [...st.invitations.values()].filter((i) => !i.revoked && i.admissions.length < i.uses);
+          const inv = pick(open, o.b);
+          const target = pick(outsiders, o.a);
+          if (inv && target) c.admit(inv.by, inv.hash, target);
+        } else if (o.c % 2) {
+          const h = pick(hashesOf(c, 'member.admit'), o.b);
+          if (h) c.join(anyKey, h, o.c % 4 === 1 ? (st.charter ?? undefined) : undefined);
+        } else {
           const h = pick(hashesOf(c, 'member.invite'), o.b);
-          if (h) c.join(anyKey, h, o.c % 2 ? (st.charter ?? undefined) : undefined);
+          if (h) c.admit(signer, h, K[o.b % K.length], `peer-${o.a}`);
         }
         break;
       }

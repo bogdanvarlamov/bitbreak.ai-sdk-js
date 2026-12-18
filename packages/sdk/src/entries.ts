@@ -16,8 +16,11 @@ export const PROTOCOL_KINDS = [
   'doc.sign',
   'doc.decline',
   'member.invite',
+  'member.uninvite',
+  'member.admit',
   'member.join',
   'member.leave',
+  'member.remove',
   'task.post',
   'task.claim',
   'task.renew',
@@ -56,6 +59,10 @@ export const ROLE_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY = /^[0-9a-fA-F]{32,256}$/;
 const HASH = /^[A-Za-z0-9]{8,200}$/;
+/** 32 bytes as base64url without padding: a ticket's Ed25519 public key, a member's X25519 key. */
+const B64U32 = /^[A-Za-z0-9_-]{43}$/;
+/** The most admissions one invitation allows. */
+export const MAX_USES = 1000;
 
 export interface Envelope {
   /** Envelope version. */
@@ -72,11 +79,19 @@ export interface Envelope {
   ts: number;
 }
 
-/** A log entry as it reaches Replay: its hash, the key that signed it, and its payload. */
+/**
+ * A log entry as it reaches Replay: its hash, the key that signed it, and its payload. Entries read
+ * from the log also carry what OrbitDB stores beside the payload: the entries the writer had seen
+ * (`next`), the writer's logical clock, and the public key of the writer's identity, which is the
+ * clock id an honest writer uses. The clock rule and removal read them; stand-ins without them skip both.
+ */
 export interface RawEntry {
   hash: Hash;
   signer: Key;
   payload: unknown;
+  next?: Hash[];
+  clock?: { id: string; time: number };
+  identityKey?: string;
 }
 
 export type Decoded = { ok: true; env: Envelope } | { ok: false; rule: string };
@@ -93,8 +108,11 @@ export const REFS: Record<string, Record<string, RefSpec>> = {
   'doc.sign': { version: { kind: 'doc.propose' } },
   'doc.decline': { version: { kind: 'doc.propose' } },
   'member.invite': {},
-  'member.join': { invitation: { kind: 'member.invite' }, charter: { kind: 'doc.propose', optional: true } },
+  'member.uninvite': { invitation: { kind: 'member.invite' } },
+  'member.admit': { invitation: { kind: 'member.invite' } },
+  'member.join': { admission: { kind: 'member.admit' }, charter: { kind: 'doc.propose', optional: true } },
   'member.leave': {},
+  'member.remove': {},
   'task.post': {
     inputs: { kind: 'task.post', many: true, optional: true },
     replaces: { kind: 'task.post', optional: true },
@@ -119,6 +137,7 @@ export const isRole = (v: unknown): v is string =>
   typeof v === 'string' && v.startsWith('role:') && ROLE_NAME.test(v.slice(5));
 /** A member key or `role:<name>`. */
 export const isAddressee = (v: unknown): v is string => isKey(v) || isRole(v);
+export const isB64U32 = (v: unknown): v is string => typeof v === 'string' && B64U32.test(v);
 export const isRecordKind = (k: string) => RECORD_KIND.test(k);
 export const recordNamespace = (k: string) => RECORD_KIND.exec(k)?.[1] ?? null;
 export const isProtocolKind = (k: string): k is ProtocolKind => (PROTOCOL_KINDS as readonly string[]).includes(k);
@@ -165,7 +184,9 @@ function checkBody(kind: string, b: Record<string, any>, env: Record<string, any
       if (!str(b.protocol, 64)) return 'schema:protocol';
       if (typeof b.ontology !== 'string' || !HEX64.test(b.ontology)) return 'schema:ontology';
       if (!isKey(b.founder)) return 'schema:founder';
-      return null;
+      if (typeof b.private !== 'boolean') return 'schema:private';
+      if (!str(b.peer, MAX_NAME)) return 'schema:peer';
+      return isB64U32(b.enc) ? null : 'schema:enc';
     case 'doc.propose':
       if (typeof b.doc !== 'string' || !DOC_KIND.test(b.doc)) return 'schema:doc';
       if (typeof b.text !== 'string' || bytes(b.text) > MAX_DOCUMENT_BYTES) return 'schema:text';
@@ -179,10 +200,23 @@ function checkBody(kind: string, b: Record<string, any>, env: Record<string, any
       if (typeof b.sha256 !== 'string' || !HEX64.test(b.sha256)) return 'schema:sha256';
       return str(b.reason, MAX_TEXT) ? null : 'schema:reason';
     case 'member.invite':
+      if (b.as !== 'founding' && b.as !== 'member') return 'schema:as';
+      if (b.role !== undefined && (typeof b.role !== 'string' || !ROLE_NAME.test(b.role))) return 'schema:role';
+      if (!isB64U32(b.ticket)) return 'schema:ticket';
+      if (!int(b.uses, 1, MAX_USES)) return 'schema:uses';
+      if (!int(b.expires, 0, Number.MAX_SAFE_INTEGER)) return 'schema:expires';
+      if (b.approval !== 'auto' && b.approval !== 'manual') return 'schema:approval';
+      return b.until === undefined || Number.isSafeInteger(b.until) ? null : 'schema:until';
+    case 'member.admit':
       if (!isKey(b.key)) return 'schema:key';
-      return b.as === 'founding' || b.as === 'member' ? null : 'schema:as';
+      if (!str(b.peer, MAX_NAME)) return 'schema:peer';
+      return isB64U32(b.enc) ? null : 'schema:enc';
     case 'member.join':
       return b.name === undefined || (str(b.name, MAX_NAME) && oneLine(b.name)) ? null : 'schema:name';
+    case 'member.remove':
+      if (!isKey(b.key)) return 'schema:key';
+      return optStr(b.reason, MAX_TEXT) ? null : 'schema:reason';
+    case 'member.uninvite':
     case 'member.leave':
       return null;
     case 'task.post':

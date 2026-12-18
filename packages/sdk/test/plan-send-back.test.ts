@@ -17,6 +17,7 @@ import {
   type Task,
 } from '../src/index.js';
 import { tmpDir } from './colony.js';
+import { LOOPBACK } from './peers.js';
 
 const COUNT = 100;
 
@@ -49,7 +50,7 @@ test('the charter names both roles', () => {
 
 test('a plan of 100 tasks finishes, and answers sent back are redone knowing why', { timeout: 180000 }, async () => {
   const dir = tmpDir('plan-send-back');
-  const network = { mdns: false, tcpPort: 0, wsPort: 0, listenHost: '127.0.0.1' };
+  const network = LOOPBACK;
   const logger = silentLogger;
   const lead = await createNode({ dataDir: path.join(dir, 'lead'), network, logger });
   const worker = await createNode({ dataDir: path.join(dir, 'worker'), network, logger });
@@ -57,8 +58,8 @@ test('a plan of 100 tasks finishes, and answers sent back are redone knowing why
   const reasons = new Set<string | null>();
   try {
     await lead.found({ name: 'test', private: true });
-    const { details } = await lead.invite(worker.key);
-    await worker.open(details);
+    const { ticket } = await lead.invite({ approval: 'auto' });
+    await worker.open(ticket);
     await first(worker, 'addressed-to-me');
     await worker.join({ name: 'worker' });
     await first(lead, { kind: 'member.join', signer: worker.key });

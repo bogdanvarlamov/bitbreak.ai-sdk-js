@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { PLAN_CLOSED } from '../src/index.js';
-import { K, TestColony, lastRule, rulesCharter } from './colony.js';
+import { K, TestColony, lastRule, peerOf, rulesCharter } from './colony.js';
 
 const [F, A, B, C] = K;
 
@@ -33,7 +33,7 @@ describe('founding', () => {
   test('invited founding members join, and the charter comes into force when all of them sign', () => {
     const c = new TestColony();
     c.genesis();
-    c.join(A, c.invite(F, A));
+    c.member(F, A);
     const charter = c.propose(F, 'charter', '# Charter\n');
     c.sign(F, charter);
     assert.equal(c.state().colony, 'founding');
@@ -47,25 +47,33 @@ describe('founding', () => {
   test('during founding keys are invited only as founding members, and only charters or closures are proposed', () => {
     const c = new TestColony();
     c.genesis();
-    const asMember = c.invite(F, A, 'member');
+    const asMember = c.invite(F, { as: 'member' });
     const playbook = c.propose(F, 'playbook', 'steps');
     const st = c.state();
     assert.equal(lastRule(st, asMember), 'founding-only');
     assert.equal(lastRule(st, playbook), 'founding-only');
   });
 
-  test('joins need the right key and an unused invitation, and non-members can write nothing else', () => {
+  test('joins need an admission for the right key, used once, and non-members can write nothing else', () => {
     const c = new TestColony();
     c.genesis();
-    const inv = c.invite(F, A);
-    const wrongKey = c.join(B, inv);
-    const ok = c.join(A, inv);
-    const twice = c.join(A, inv);
+    const inv = c.invite(F);
+    const withInvitation = c.add(A, 'member.join', { admission: inv });
+    const adm = c.admit(F, inv, A);
+    const wrongKey = c.join(B, adm);
+    const admitted = c.state();
+    const ok = c.join(A, adm);
+    const twice = c.join(A, adm);
     const stranger = c.post(B, 'spam', { under: null });
     const st = c.state();
-    assert.equal(lastRule(st, wrongKey), 'not-invited');
+    assert.equal(lastRule(st, withInvitation), 'invalid-reference');
+    assert.equal(lastRule(st, wrongKey), 'not-admitted');
+    assert.equal(admitted.members.get(A)!.state, 'admitted');
+    assert.equal(admitted.members.get(A)!.active, false);
     assert.equal(lastRule(st, ok), null);
-    assert.equal(lastRule(st, twice), 'invitation-used');
+    assert.equal(st.members.get(A)!.state, 'member');
+    assert.equal(st.members.get(A)!.inviter, F);
+    assert.equal(lastRule(st, twice), 'admission-used');
     assert.equal(lastRule(st, stranger), 'not-a-member');
   });
 
@@ -73,7 +81,7 @@ describe('founding', () => {
     const c = new TestColony();
     c.genesis();
     const charter = c.propose(F, 'charter', '# Charter\n');
-    c.join(A, c.invite(F, A));
+    c.member(F, A);
     c.sign(F, charter);
     assert.equal(c.state().colony, 'founding');
     c.sign(A, charter);
@@ -83,7 +91,7 @@ describe('founding', () => {
   test('a founding member who leaves stops counting as a signer', () => {
     const c = new TestColony();
     c.genesis();
-    c.join(A, c.invite(F, A));
+    c.member(F, A);
     const charter = c.propose(F, 'charter', '# Charter\n');
     c.sign(F, charter);
     c.leave(A);
@@ -93,7 +101,7 @@ describe('founding', () => {
   test('one decline declines a charter that needs every founding member', () => {
     const c = new TestColony();
     c.genesis();
-    c.join(A, c.invite(F, A));
+    c.member(F, A);
     const charter = c.propose(F, 'charter', '# Charter\n');
     c.decline(A, charter);
     const late = c.sign(F, charter);
@@ -125,10 +133,10 @@ describe('an active colony', () => {
   test('founding membership closes when the charter comes into force', () => {
     const c = new TestColony();
     c.genesis();
-    const inv = c.invite(F, A);
+    const adm = c.admit(F, c.invite(F), A);
     const charter = c.propose(F, 'charter', '# Charter\n');
     c.sign(F, charter);
-    const late = c.join(A, inv);
+    const late = c.join(A, adm);
     const st = c.state();
     assert.equal(lastRule(st, late), 'founding-closed');
   });
@@ -136,9 +144,9 @@ describe('an active colony', () => {
   test('members join by naming the charter in force', () => {
     const c = new TestColony();
     const { charter } = c.found();
-    const inv = c.invite(F, B, 'member');
-    const noCharter = c.join(B, inv);
-    const ok = c.join(B, inv, charter);
+    const adm = c.admit(F, c.invite(F, { as: 'member' }), B);
+    const noCharter = c.join(B, adm);
+    const ok = c.join(B, adm, charter);
     const st = c.state();
     assert.equal(lastRule(st, noCharter), 'charter-not-in-force');
     assert.equal(lastRule(st, ok), null);
@@ -148,14 +156,14 @@ describe('an active colony', () => {
   test('by default only founding members invite; the charter can let every member invite', () => {
     const c = new TestColony();
     const { charter } = c.found();
-    c.join(B, c.invite(F, B, 'member'), charter);
-    const byMember = c.invite(B, C, 'member');
+    c.member(F, B, 'member', charter);
+    const byMember = c.invite(B, { as: 'member' });
     assert.equal(lastRule(c.state(), byMember), 'not-allowed');
 
     const d = new TestColony();
     const open = d.found([A], rulesCharter({ invite: 'members' }));
-    d.join(B, d.invite(F, B, 'member'), open.charter);
-    const ok = d.invite(B, C, 'member');
+    d.member(F, B, 'member', open.charter);
+    const ok = d.invite(B, { as: 'member' });
     assert.equal(lastRule(d.state(), ok), null);
   });
 
@@ -218,19 +226,228 @@ describe('an active colony', () => {
     assert.equal(st.closure?.reason, 'done');
   });
 
-  test('a member who left needs a new invitation to join again', () => {
+  test('a member who left needs a new admission, for a new peer id, to join again', () => {
     const c = new TestColony();
     const { charter } = c.found();
-    const inv = c.invite(F, B, 'member');
-    c.join(B, inv, charter);
+    const { admission } = c.member(F, B, 'member', charter);
     c.leave(B);
     const ignored = c.post(B, 'after-leaving');
-    const reuse = c.join(B, inv, charter);
-    const back = c.join(B, c.invite(F, B, 'member'), charter);
+    const reuse = c.join(B, admission, charter);
+    const inv = c.invite(F, { as: 'member', uses: 2 });
+    const samePeer = c.admit(F, inv, B);
+    const again = c.admit(F, inv, B, 'otherpeer');
+    const back = c.join(B, again, charter);
     const st = c.state();
     assert.equal(lastRule(st, ignored), 'not-a-member');
-    assert.equal(lastRule(st, reuse), 'invitation-used');
+    assert.equal(lastRule(st, reuse), 'admission-used');
+    assert.equal(lastRule(st, samePeer), 'peer-taken');
     assert.equal(lastRule(st, back), null);
+    assert.equal(st.members.get(B)!.peer, 'otherpeer');
+  });
+});
+
+describe('invitations and admissions', () => {
+  test('an inviter admits under its own invitation, as many keys as it allows, until it revokes it', () => {
+    const c = new TestColony();
+    const { charter } = c.found();
+    const inv = c.invite(F, { as: 'member', uses: 2 });
+    const notInviter = c.admit(A, inv, B);
+    const one = c.admit(F, inv, B);
+    const two = c.admit(F, inv, C);
+    const three = c.admit(F, inv, K[4]);
+    const other = c.invite(F, { as: 'member' });
+    const otherUninvite = c.uninvite(A, other);
+    const revoke = c.uninvite(F, other);
+    const revokeTwice = c.uninvite(F, other);
+    const afterRevoke = c.admit(F, other, K[4]);
+    c.join(B, one, charter);
+    const st = c.state();
+    assert.equal(lastRule(st, notInviter), 'not-inviter');
+    assert.equal(lastRule(st, one), null);
+    assert.equal(lastRule(st, two), null);
+    assert.equal(lastRule(st, three), 'invitation-used');
+    assert.equal(lastRule(st, otherUninvite), 'not-inviter');
+    assert.equal(lastRule(st, revoke), null);
+    assert.equal(lastRule(st, revokeTwice), 'invitation-revoked');
+    assert.equal(lastRule(st, afterRevoke), 'invitation-revoked');
+    assert.deepEqual(st.invitations.get(inv)!.admissions, [one, two]);
+    assert.equal(st.invitations.get(other)!.revoked, revoke);
+    assert.equal(st.members.get(C)!.state, 'admitted');
+  });
+
+  test('a key is admitted once, a removed key never again, and a peer id is bound once', () => {
+    const c = new TestColony();
+    const { charter } = c.found();
+    const inv = c.invite(F, { as: 'member', uses: 5 });
+    const b = c.admit(F, inv, B);
+    const bAgain = c.admit(F, inv, B, 'peer-b2');
+    const founderPeer = c.admit(F, inv, C, peerOf(F));
+    c.join(B, b, charter);
+    const member = c.admit(F, inv, B, 'peer-b3');
+    c.remove(F, B);
+    const removed = c.admit(F, inv, B, 'peer-b4');
+    const st = c.state();
+    assert.equal(lastRule(st, bAgain), 'already-member');
+    assert.equal(lastRule(st, founderPeer), 'peer-taken');
+    assert.equal(lastRule(st, member), 'already-member');
+    assert.equal(lastRule(st, removed), 'removed-key');
+  });
+
+  test('an invitation names only roles the charter defines, and its admissions hold the role', () => {
+    const c = new TestColony();
+    const { charter } = c.found([A], rulesCharter({ roles: { reviewer: [] } }));
+    const unknown = c.invite(F, { as: 'member', role: 'lead' });
+    const { invitation, join } = c.member(F, B, 'member', charter, { role: 'reviewer' });
+    const t = c.post(F, 'review', { to: 'role:reviewer' });
+    const byA = c.claim(A, t);
+    const byB = c.claim(B, t);
+    const st = c.state();
+    assert.equal(lastRule(st, unknown), 'unknown-role');
+    assert.equal(lastRule(st, join), null);
+    assert.equal(st.invitations.get(invitation)!.role, 'reviewer');
+    assert.equal(st.members.get(B)!.role, 'reviewer');
+    assert.equal(lastRule(st, byA), 'not-addressee');
+    assert.equal(lastRule(st, byB), null);
+  });
+
+  test('during founding, invitations name no role: the default rules define none', () => {
+    const c = new TestColony();
+    c.genesis();
+    const inv = c.invite(F, { role: 'lead' });
+    assert.equal(lastRule(c.state(), inv), 'unknown-role');
+  });
+});
+
+describe('removal', () => {
+  test('founders remove members by default, and an inviter removes the members it admitted', () => {
+    const c = new TestColony();
+    const { charter } = c.found([A], rulesCharter({ invite: 'members' }));
+    c.member(F, B, 'member', charter);
+    c.member(B, C, 'member', charter);
+    const self = c.remove(B, B);
+    const byMember = c.remove(C, B);
+    const byInviter = c.remove(B, C);
+    const byFounder = c.remove(A, B);
+    const twice = c.remove(F, B);
+    const stranger = c.remove(F, K[4]);
+    const afterRemoval = c.post(B, 'late');
+    const st = c.state();
+    assert.equal(lastRule(st, self), 'use-leave');
+    assert.equal(lastRule(st, byMember), 'not-allowed');
+    assert.equal(lastRule(st, byInviter), null);
+    assert.equal(lastRule(st, byFounder), null);
+    assert.equal(lastRule(st, twice), 'unknown-member');
+    assert.equal(lastRule(st, stranger), 'unknown-member');
+    assert.equal(lastRule(st, afterRemoval), 'removed');
+    assert.equal(st.members.get(C)!.state, 'removed');
+    assert.equal(st.members.get(C)!.removedBy, B);
+    assert.equal(st.members.get(B)!.removedAt, byFounder);
+  });
+
+  test('the charter can let every member remove others; an admitted key that never joined can be removed', () => {
+    const c = new TestColony();
+    const { charter } = c.found([A], rulesCharter({ remove: 'members' }));
+    c.member(F, B, 'member', charter);
+    const adm = c.admit(F, c.invite(F, { as: 'member' }), C);
+    const byMember = c.remove(B, C);
+    const join = c.join(C, adm, charter);
+    const st = c.state();
+    assert.equal(lastRule(st, byMember), null);
+    assert.equal(lastRule(st, join), 'removed');
+  });
+
+  test("a removed member's entries count only when the removal's writer had seen them, wherever they sort", () => {
+    const c = new TestColony();
+    const { charter } = c.found([A]);
+    c.member(F, B, 'member', charter);
+    const seen = c.post(B, 'seen');
+    // B writes on a branch the remover hadn't seen; it sorts before the removal.
+    const unseen = c.post(B, 'unseen');
+    const removal = c.remove(F, B, 'gone', { next: [seen] });
+    const after = c.post(B, 'after');
+    const st = c.state();
+    assert.equal(lastRule(st, seen), null);
+    assert.equal(lastRule(st, unseen), 'removed');
+    assert.equal(st.invalid.find((e) => e.hash === unseen)!.code, 'not_allowed');
+    assert.equal(lastRule(st, removal), null);
+    assert.equal(lastRule(st, after), 'removed');
+    assert.equal(st.tasks.has(unseen), false);
+    assert.equal(st.tasks.has(seen), true);
+  });
+
+  test("a removal that becomes invalid once the removed member's unseen entries are dropped doesn't count", () => {
+    const c = new TestColony();
+    const { charter } = c.found([A], rulesCharter({ remove: 'members' }));
+    c.member(F, B, 'member', charter);
+    c.member(F, C, 'member', charter);
+    const base = c.entries.at(-1)!.hash;
+    // B removes C on a branch F hadn't seen, then F removes B: B's removal of C is dropped, so C stays.
+    const bRemovesC = c.remove(B, C);
+    const fRemovesB = c.remove(F, B, undefined, { next: [base] });
+    const byC = c.post(C, 'still-here');
+    const st = c.state();
+    assert.equal(lastRule(st, fRemovesB), null);
+    assert.equal(lastRule(st, bRemovesC), 'removed');
+    assert.equal(st.members.get(C)!.state, 'member');
+    assert.equal(lastRule(st, byC), null);
+  });
+
+  test('removing every founder during founding abandons the colony', () => {
+    const c = new TestColony();
+    c.genesis();
+    c.member(F, A);
+    c.remove(F, A);
+    assert.equal(c.state().colony, 'founding');
+    const d = new TestColony();
+    d.genesis();
+    d.member(F, A);
+    d.remove(A, F);
+    assert.equal(d.state().colony, 'founding', 'A is still a founder');
+    d.leave(A);
+    assert.equal(d.state().colony, 'abandoned');
+  });
+});
+
+describe('the clock rule', () => {
+  test("an entry whose clock id isn't its writer's identity key is invalid", () => {
+    const c = new TestColony();
+    const { charter } = c.found([A]);
+    const t = c.post(F, 'one', { attempts: 1, under: charter });
+    const forged = c.add(A, 'task.claim', { task: t }, { lease_ms: 60000 }, {}, { clock: { id: 'zz', time: 100 } });
+    assert.equal(lastRule(c.state(), forged), 'clock-id');
+  });
+
+  test("an entry whose time isn't past every entry it had seen is invalid, so it can't take a task it lost", () => {
+    // Risk test 1, case 1: B saw A's claim, and forges a low clock to sort before it.
+    const c = new TestColony();
+    const { charter } = c.found([A, B]);
+    const t = c.post(F, 'one', { attempts: 1, under: charter });
+    const postTime = c.entries.at(-1)!.clock!.time;
+    const aClaim = c.claim(A, t);
+    const forged = c.add(B, 'task.claim', { task: t }, { lease_ms: 60000 }, {}, { clock: { id: B, time: postTime } });
+    const st = c.state();
+    assert.equal(lastRule(st, forged), 'clock-time');
+    assert.equal(lastRule(st, aClaim), null);
+    assert.equal(st.tasks.get(t)!.claims[0].by, A);
+  });
+
+  test('an entry with clock time 0 is invalid once it links to anything', () => {
+    // Risk test 1, case 4: time 0 and no links sorts first, where the before-genesis rule catches it.
+    const c = new TestColony();
+    const zero = c.add(A, 'member.leave', {}, {}, {}, { clock: { id: A, time: 0 }, next: [] });
+    c.found([A]);
+    const head = c.entries.at(-1)!.hash;
+    const low = c.add(A, 'member.leave', {}, {}, {}, { clock: { id: A, time: 0 }, next: [head] });
+    const st = c.state();
+    assert.equal(lastRule(st, zero), 'before-genesis');
+    assert.equal(lastRule(st, low), 'clock-time');
+  });
+
+  test('entries without a clock, as the Writer checks them, skip the rule', () => {
+    const c = new TestColony();
+    c.found([A]);
+    const plain = c.add(A, 'member.leave', {}, {}, {}, { clock: undefined, identityKey: undefined });
+    assert.equal(lastRule(c.state(), plain), null);
   });
 });
 
@@ -238,7 +455,7 @@ describe('tasks', () => {
   function active() {
     const c = new TestColony();
     const { charter } = c.found([A], rulesCharter({ roles: { lead: [A] } }));
-    c.join(B, c.invite(F, B, 'member'), charter);
+    c.member(F, B, 'member', charter);
     return c;
   }
 
@@ -495,7 +712,7 @@ describe('records', () => {
       [A],
       rulesCharter({ records: { 'rec:books/progress': { role: 'lead' } }, roles: { lead: [A] } }),
     );
-    c.join(B, c.invite(F, B, 'member'), charter);
+    c.member(F, B, 'member', charter);
     const note = c.record(B, 'rec:books/note');
     const report = c.record(B, 'rec:books/progress');
     const lead = c.record(A, 'rec:books/progress');

@@ -2,6 +2,7 @@
 // values that share nothing with the state, so callers can keep or change them. Where a view says
 // what a member may do, it asks Replay's own guard, so it never disagrees with what the Writer and
 // every node's Replay accept.
+import type { AdmissionRequestView } from './admission.js';
 import type { Check, ChecksSpec } from './checks.js';
 import { BitbreakError } from './errors.js';
 import { buildEnvelope, type Envelope, type Hash, type Key, type Verdict } from './entries.js';
@@ -14,6 +15,7 @@ import {
   labelKey,
   matchesAddressee,
   requiredSigners,
+  roleMembers,
   rulesUnder,
   type ClaimInfo,
   type ColonyState,
@@ -38,7 +40,6 @@ export interface ColonyMeta {
   address: string;
   name: string;
   private: boolean;
-  encrypted: boolean;
 }
 
 export interface VersionView {
@@ -83,8 +84,8 @@ export interface ColonyView {
   protocol: string | null;
   /** The SHA-256 of the ontology the genesis names. */
   ontology: string | null;
+  /** Members only may connect to the colony's nodes. */
   private: boolean;
-  encrypted: boolean;
   /** The genesis entry. */
   genesis: Hash | null;
   /** The charter version in force. */
@@ -93,13 +94,15 @@ export interface ColonyView {
   rules: Rules;
   /** Every document kind with its versions, the charter's first. */
   documents: DocumentView[];
-  /** The members: founding members and those who joined, that haven't left. */
+  /** The members: the founder and those who joined, that haven't left and weren't removed. */
   members: MemberInfo[];
+  /** Keys an inviter admitted that haven't joined yet. */
+  admitted: MemberInfo[];
   /** The founding members that haven't left. */
   foundingMembers: Key[];
-  /** Keys that were members and left. */
+  /** Keys that left or were removed. */
   formerMembers: MemberInfo[];
-  /** Each role in force and its holders that are members. */
+  /** Each role in force and its holders that are members: those the charter lists and those admitted with it. */
   roles: Record<string, Key[]>;
   invitations: InvitationInfo[];
   /** The closure in force, with its reason. */
@@ -152,18 +155,16 @@ export function colonyView(st: ColonyState, meta: ColonyMeta): ColonyView {
     protocol: st.genesis?.protocol ?? null,
     ontology: st.genesis?.ontology ?? null,
     private: meta.private,
-    encrypted: meta.encrypted,
     genesis: st.genesis?.hash ?? null,
     charter,
     rules: clone(st.rules),
     documents,
-    members: members.filter((m) => m.active).map((m) => ({ ...m })),
+    members: members.filter((m) => m.state === 'member').map((m) => ({ ...m })),
+    admitted: members.filter((m) => m.state === 'admitted').map((m) => ({ ...m })),
     foundingMembers: members.filter((m) => m.active && m.founding).map((m) => m.key),
-    formerMembers: members.filter((m) => !m.active).map((m) => ({ ...m })),
-    roles: Object.fromEntries(
-      Object.entries(st.rules.roles).map(([role, keys]) => [role, keys.filter((k) => isActiveMember(st, k))]),
-    ),
-    invitations: [...st.invitations.values()].map((i) => ({ ...i })),
+    formerMembers: members.filter((m) => m.state === 'left' || m.state === 'removed').map((m) => ({ ...m })),
+    roles: Object.fromEntries(Object.keys(st.rules.roles).map((role) => [role, roleMembers(st, st.rules, role)!])),
+    invitations: [...st.invitations.values()].map((i) => ({ ...i, admissions: [...i.admissions] })),
     closure: st.closure ? { ...st.closure } : null,
   };
 }
@@ -395,8 +396,19 @@ export interface NeedsView {
   verdicts: Array<{ task: TaskView; delivery: DeliveryView }>;
   /** Versions waiting for the key's signature. */
   signatures: VersionView[];
-  /** For a key that isn't a member: the invitation it can join with. */
-  invitation: InvitationInfo | null;
+  /** For a key that isn't a member: the admission it can join with. */
+  admission: AdmissionView | null;
+  /** At the node of the key it is for: the admission requests waiting for the key's approval. */
+  admissions: AdmissionRequestView[];
+}
+
+/** An admission a key can join with: the member.admit entry, its invitation, the inviter, and what it grants. */
+export interface AdmissionView {
+  hash: Hash;
+  invitation: Hash;
+  by: Key;
+  as: 'founding' | 'member';
+  role: string | null;
 }
 
 /** Whether `key` may judge a delivery now: Replay's guard for a verdict allows it. */
@@ -409,7 +421,7 @@ interface Needs {
   tasks: TaskInfo[];
   verdicts: Array<{ t: TaskInfo; d: DeliveryInfo }>;
   signatures: VersionInfo[];
-  invitation: InvitationInfo | null;
+  admission: AdmissionView | null;
 }
 
 function needsOf(st: ColonyState, key: Key, now: number): Needs {
@@ -424,11 +436,11 @@ function needsOf(st: ColonyState, key: Key, now: number): Needs {
       if (v.state !== 'proposed') return false;
       return check(st, key, buildEnvelope('doc.sign', { version: v.id }, { sha256: v.sha256 })) === null;
     }),
-    invitation: isActiveMember(st, key) ? null : usableInvitation(st, key),
+    admission: isActiveMember(st, key) ? null : usableAdmission(st, key),
   };
 }
 
-/** What needs `key`: work addressed to it, verdicts it owes, versions it must sign, and its invitation. */
+/** What needs `key`: work addressed to it, verdicts it owes, versions it must sign, and its admission. */
 export function needsView(st: ColonyState, key: Key, now: number): NeedsView {
   const n = needsOf(st, key, now);
   return {
@@ -436,17 +448,18 @@ export function needsView(st: ColonyState, key: Key, now: number): NeedsView {
     tasks: n.tasks.map((t) => taskView(t, now)),
     verdicts: n.verdicts.map(({ t, d }) => ({ task: taskView(t, now), delivery: deliveryView(d) })),
     signatures: n.signatures.map((v) => versionView(st, v)),
-    invitation: n.invitation ? { ...n.invitation } : null,
+    admission: n.admission ? { ...n.admission } : null,
+    admissions: [],
   };
 }
 
 /** The parts of Needs You. */
-export type NeedsPart = 'tasks' | 'verdicts' | 'signatures' | 'invitation';
+export type NeedsPart = 'tasks' | 'verdicts' | 'signatures' | 'admission';
 
 /** An item in a member's Needs You: the entry that stands for it, and the key the follow feed keeps it by. */
 export interface NeedsItem {
   part: NeedsPart;
-  /** A task's post, a delivery, a version's proposal, or the invitation. */
+  /** A task's post, a delivery, a version's proposal, or the admission. */
   entry: ValidEntry;
   key: string;
 }
@@ -468,9 +481,9 @@ export function needsItems(st: ColonyState, key: Key, now: number, parts: readon
   if (want.has('tasks')) for (const t of n.tasks) items.push({ part: 'tasks', hash: t.id, key: taskItemKey(t) });
   if (want.has('verdicts')) for (const { d } of n.verdicts) items.push({ part: 'verdicts', hash: d.id, key: d.id });
   if (want.has('signatures')) for (const v of n.signatures) items.push({ part: 'signatures', hash: v.id, key: v.id });
-  if (want.has('invitation') && n.invitation) {
-    const h = n.invitation.hash;
-    items.push({ part: 'invitation', hash: h, key: h });
+  if (want.has('admission') && n.admission) {
+    const h = n.admission.hash;
+    items.push({ part: 'admission', hash: h, key: h });
   }
   const at = new Map(st.entries.map((e, i) => [e.hash, i]));
   return items
@@ -481,7 +494,7 @@ export function needsItems(st: ColonyState, key: Key, now: number, parts: readon
 
 /**
  * The keys of every item that is still open, and so may be or come to be in a member's Needs You:
- * unsettled tasks, deliveries without a verdict on them, undecided versions and unused invitations.
+ * unsettled tasks, deliveries without a verdict on them, undecided versions and admissions no join has used.
  */
 export function openItemKeys(st: ColonyState): Set<string> {
   const keys = new Set<string>();
@@ -491,7 +504,7 @@ export function openItemKeys(st: ColonyState): Set<string> {
     for (const d of t.deliveries) if (!d.verdict) keys.add(d.id);
   }
   for (const v of st.versions.values()) if (v.state === 'proposed') keys.add(v.id);
-  for (const i of st.invitations.values()) if (!i.used) keys.add(i.hash);
+  for (const a of st.admissions.values()) if (!a.joined) keys.add(a.hash);
   return keys;
 }
 
@@ -515,7 +528,7 @@ export function nextLapse(st: ColonyState, key: Key, now: number): number | null
 // ---- entries and filters ------------------------------------------------------------------------------
 
 /**
- * The named filters. `laws` (the genesis, documents and membership) and `work` (tasks and records)
+ * The named filters. `laws` (the genesis, documents, membership and content keys) and `work` (tasks and records)
  * select entries by kind. `addressed-to-me` and `verdicts-i-owe` select what is in the member's
  * Needs You (see NEEDS_FILTERS).
  */
@@ -525,10 +538,10 @@ export type NamedFilter = (typeof NAMED_FILTERS)[number];
 /**
  * The named filters that select what needs the member, and the parts of Needs You each selects:
  * `addressed-to-me` the tasks it can claim that are addressed to it or a role it holds, the versions
- * waiting for its signature and its invitation; `verdicts-i-owe` the deliveries waiting for its verdict.
+ * waiting for its signature and its admission; `verdicts-i-owe` the deliveries waiting for its verdict.
  */
 const NEEDS_FILTERS: Partial<Record<NamedFilter, readonly NeedsPart[]>> = {
-  'addressed-to-me': ['tasks', 'signatures', 'invitation'],
+  'addressed-to-me': ['tasks', 'signatures', 'admission'],
   'verdicts-i-owe': ['verdicts'],
 };
 
@@ -621,7 +634,7 @@ function taskOfEntry(st: ColonyState, e: ValidEntry): TaskInfo | undefined {
 function matchesNamed(kind: string, name: NamedFilter): boolean {
   switch (name) {
     case 'laws':
-      return kind === 'genesis' || kind.startsWith('doc.') || kind.startsWith('member.');
+      return kind === 'genesis' || kind.startsWith('doc.') || kind.startsWith('member.') || kind.startsWith('key.');
     case 'work':
       return kind.startsWith('task.') || kind.startsWith('rec:');
     default:
@@ -695,17 +708,19 @@ export function deliveryOf(st: ColonyState, id: Hash): { t: TaskInfo; d: Deliver
   return t && d ? { t, d } : undefined;
 }
 
-/** The references a join with this invitation names: the charter in force, once the colony is active. */
-export function joinRefs(st: ColonyState, invitation: Hash): Record<string, Hash> {
-  return st.colony === 'founding' || !st.charter ? { invitation } : { invitation, charter: st.charter };
+/** The references a join with this admission names: the charter in force, once the colony is active. */
+export function joinRefs(st: ColonyState, admission: Hash): Record<string, Hash> {
+  return st.colony === 'founding' || !st.charter ? { admission } : { admission, charter: st.charter };
 }
 
-/** The earliest invitation `key` can join with now, or null. */
-export function usableInvitation(st: ColonyState, key: Key): InvitationInfo | null {
-  for (const inv of st.invitations.values()) {
-    if (inv.key !== key || inv.used) continue;
-    const env = buildEnvelope('member.join', joinRefs(st, inv.hash), {});
-    if (check(st, key, env) === null) return inv;
+/** The admission `key` can join with now, or null. */
+export function usableAdmission(st: ColonyState, key: Key): AdmissionView | null {
+  for (const adm of st.admissions.values()) {
+    if (adm.key !== key || adm.joined) continue;
+    const env = buildEnvelope('member.join', joinRefs(st, adm.hash), {});
+    if (check(st, key, env) !== null) continue;
+    const inv = st.invitations.get(adm.invitation)!;
+    return { hash: adm.hash, invitation: inv.hash, by: adm.by, as: inv.as, role: inv.role };
   }
   return null;
 }

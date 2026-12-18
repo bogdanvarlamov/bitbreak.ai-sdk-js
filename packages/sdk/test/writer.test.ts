@@ -7,7 +7,6 @@ import {
   BitbreakError,
   ONTOLOGY_SHA256,
   PROTOCOL,
-  generateNetworkKey,
   labelKey,
   sha256Hex,
   type BitbreakErrorCode,
@@ -15,10 +14,11 @@ import {
   type Hash,
   type Key,
 } from '../src/index.js';
-import { K, TestColony, rulesCharter } from './colony.js';
+import { K, TestColony, encOf, peerOf, rulesCharter } from './colony.js';
 import { startPeer, stopPeers, type TestPeer } from './peers.js';
 
 const [F, A] = K;
+const INVITE = { as: 'member', ticket: 'A'.repeat(43), uses: 1, expires: 1, approval: 'manual' };
 
 /** A log in memory, over a TestColony: entries this node writes are signed by `key`. */
 class MemoryLog implements WritableLog {
@@ -64,10 +64,7 @@ describe('the Writer', () => {
     c.genesis();
     const f = new Writer(new MemoryLog(c, F), F);
     const count = c.entries.length;
-    await assert.rejects(
-      f.write({ kind: 'member.invite', body: { key: A, as: 'member' } }),
-      refused('wrong_state', 'founding-only'),
-    );
+    await assert.rejects(f.write({ kind: 'member.invite', body: INVITE }), refused('wrong_state', 'founding-only'));
     await assert.rejects(new Writer(new MemoryLog(c, A), A).write(post('x')), refused('not_allowed', 'not-a-member'));
     await assert.rejects(
       f.write({ kind: 'task.claim', refs: { task: 'hash999999' }, body: { lease_ms: 60000 } }),
@@ -88,7 +85,15 @@ describe('the Writer', () => {
     assert.equal(st.tasks.get(task)?.judge, null, 'an undefined field is left out');
     const genesis = await new Writer(new MemoryLog(new TestColony(), F), F).write({
       kind: 'genesis',
-      body: { name: 'new', protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder: F },
+      body: {
+        name: 'new',
+        protocol: PROTOCOL,
+        ontology: ONTOLOGY_SHA256,
+        founder: F,
+        private: true,
+        peer: peerOf(F),
+        enc: encOf(F),
+      },
     });
     assert.ok(genesis);
   });
@@ -204,18 +209,23 @@ describe('the Writer on a colony log', { concurrency: false }, () => {
   after(() => stopPeers(p));
 
   test('writes through OrbitDB, and a refused entry leaves the log as it was', { timeout: 60000 }, async () => {
-    p = await startPeer('writer', { networkKey: await generateNetworkKey() });
-    const log = await ColonyLog.create(p.peer, { cipher: null });
+    p = await startPeer('writer', { private: true });
+    const log = await ColonyLog.create(p.peer);
     const w = new Writer(log, p.key);
     const genesis = await w.write({
       kind: 'genesis',
-      body: { name: 'writer test', protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder: p.key },
+      body: {
+        name: 'writer test',
+        protocol: PROTOCOL,
+        ontology: ONTOLOGY_SHA256,
+        founder: p.key,
+        private: true,
+        peer: p.peer.ipfs.libp2p.peerId.toString(),
+        enc: encOf(p.key),
+      },
     });
     assert.equal(log.state.genesis?.hash, genesis, 'the state already holds the entry');
-    await assert.rejects(
-      w.write({ kind: 'member.invite', body: { key: A, as: 'member' } }),
-      refused('wrong_state', 'founding-only'),
-    );
+    await assert.rejects(w.write({ kind: 'member.invite', body: INVITE }), refused('wrong_state', 'founding-only'));
     await log.refresh();
     assert.equal(log.size, 1);
     await log.close();

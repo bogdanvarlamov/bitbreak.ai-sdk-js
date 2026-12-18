@@ -91,7 +91,8 @@ export class Writer {
 
   private async writeAllNow(drafts: Array<Draft | ((st: ColonyState) => Draft)>): Promise<Hash[]> {
     // Replay each checked entry into a copy of the state, under a stand-in hash, so the next one is
-    // checked against the state it will be appended to.
+    // checked against the state it will be appended to. Stand-ins carry no clock, so the clock rule
+    // skips them: OrbitDB gives the real entries their clocks when they are appended.
     const st = structuredClone(await this.log.refresh());
     drafts.forEach((draft, i) => {
       step(st, { hash: `batchEntry${i}NotAppended`, signer: this.key, payload: this.prepare(draft, st) });

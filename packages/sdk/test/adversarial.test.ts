@@ -1,6 +1,6 @@
 // The adversarial suite (18.2). Nodes append entries through OrbitDB without the Writer's checks,
-// as modified nodes would: a member, a founding member, the founder, and a node that opened the
-// colony without an invitation. For each kind, an entry its signer wasn't allowed to write must be
+// as modified nodes would: a member, a founding member, the founder, and a node that was admitted
+// but never joined. For each kind, an entry its signer wasn't allowed to write must be
 // listed as invalid, with the rule it broke, on every node, and must change no node's state.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
@@ -15,7 +15,7 @@ import {
   type Hash,
   type Key,
 } from '../src/index.js';
-import { K, rulesCharter } from './colony.js';
+import { K, encOf, rulesCharter } from './colony.js';
 import {
   appendRaw,
   replayed,
@@ -43,10 +43,11 @@ describe('entries their signers were not allowed to write', { concurrency: false
   let f: BitbreakNode; // the founder
   let c: BitbreakNode; // a founding member, and the colony's reviewer
   let m: BitbreakNode; // a member who joined once the charter was in force
-  let x: BitbreakNode; // a node that opened the colony without an invitation
+  let x: BitbreakNode; // a node admitted with a ticket, that never joined
   let nodes: BitbreakNode[];
   let charter: Hash;
-  let invitation: Hash; // M's, which M used
+  let invitation: Hash; // M's, which M redeemed
+  let admission: Hash; // M's, which M joined with
   let ask: Hash; // F's task addressed to C, which C claimed
   let claim: Hash; // C's claim on it
   let job: Hash; // F's task judged by the reviewer, which M delivered
@@ -69,12 +70,12 @@ describe('entries their signers were not allowed to write', { concurrency: false
       }),
     );
     [m, x] = await Promise.all([startNode('adversary-m'), startNode('adversary-x')]);
-    const invited = await f.invite(m.key);
+    const invited = await f.invite({ approval: 'auto' });
     invitation = invited.invitation;
-    await m.open(invited.details);
-    await until(async () => (await m.needs()).invitation, 30000, 'M to see its invitation');
+    await m.open(invited.ticket);
+    admission = (await m.needs()).admission!.hash;
     await m.join();
-    await x.open(invited.details);
+    await x.open((await f.invite({ approval: 'auto' })).ticket);
     nodes = [f, c, m, x];
 
     ask = await f.post({ label: 'ask', to: c.key, instructions: 'Answer this' });
@@ -132,7 +133,15 @@ describe('entries their signers were not allowed to write', { concurrency: false
 
   const genesis = (founder: Key): RawDraft => ({
     kind: 'genesis',
-    body: { name: 'taken over', protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder },
+    body: {
+      name: 'taken over',
+      protocol: PROTOCOL,
+      ontology: ONTOLOGY_SHA256,
+      founder,
+      private: true,
+      peer: 'somepeer',
+      enc: encOf(founder),
+    },
   });
   const proposal = (doc: string, text: string, replaces?: Hash): RawDraft => ({
     kind: 'doc.propose',
@@ -144,7 +153,16 @@ describe('entries their signers were not allowed to write', { concurrency: false
     refs: { version: playbook },
     body: reason === undefined ? { sha256: sha256Hex(PLAYBOOK) } : { sha256: sha256Hex(PLAYBOOK), reason },
   });
-  const invite = (key: Key, as: 'founding' | 'member'): RawDraft => ({ kind: 'member.invite', body: { key, as } });
+  const invite = (as: 'founding' | 'member'): RawDraft => ({
+    kind: 'member.invite',
+    body: { as, ticket: 'A'.repeat(43), uses: 1, expires: Date.now() + 60000, approval: 'auto' },
+  });
+  const admit = (key: Key): RawDraft => ({
+    kind: 'member.admit',
+    refs: { invitation },
+    body: { key, peer: `peer-${key.slice(-8)}`, enc: encOf(key) },
+  });
+  const remove = (key: Key): RawDraft => ({ kind: 'member.remove', body: { key } });
   const post = (label: string, o: { to?: string; judge?: string; under?: Hash | null } = {}): RawDraft => ({
     kind: 'task.post',
     to: o.to,
@@ -185,16 +203,39 @@ describe('entries their signers were not allowed to write', { concurrency: false
 
   test('member.invite: only a member the charter lets invite invites, and only as a member', T, () =>
     refusedEverywhere([
-      { by: m, entry: invite(K[3], 'member'), rule: 'not-allowed' },
-      { by: c, entry: invite(K[3], 'founding'), rule: 'founding-closed' },
-      { by: x, entry: invite(x.key, 'member'), rule: 'not-a-member' },
+      { by: m, entry: invite('member'), rule: 'not-allowed' },
+      { by: c, entry: invite('founding'), rule: 'founding-closed' },
+      { by: x, entry: invite('member'), rule: 'not-a-member' },
     ]),
   );
 
-  test('member.join: only the invited key joins, once', T, () =>
+  test("member.uninvite: only the invitation's author revokes it", T, () =>
     refusedEverywhere([
-      { by: x, entry: { kind: 'member.join', refs: { invitation, charter } }, rule: 'not-invited' },
-      { by: m, entry: { kind: 'member.join', refs: { invitation, charter } }, rule: 'invitation-used' },
+      { by: m, entry: { kind: 'member.uninvite', refs: { invitation } }, rule: 'not-inviter' },
+      { by: x, entry: { kind: 'member.uninvite', refs: { invitation } }, rule: 'not-a-member' },
+    ]),
+  );
+
+  test("member.admit: only the invitation's author admits under it, as many keys as it allows", T, () =>
+    refusedEverywhere([
+      { by: m, entry: admit(K[3]), rule: 'not-inviter' },
+      { by: f, entry: admit(K[3]), rule: 'invitation-used' },
+      { by: x, entry: admit(K[3]), rule: 'not-a-member' },
+    ]),
+  );
+
+  test('member.join: only the admitted key joins, once', T, () =>
+    refusedEverywhere([
+      { by: x, entry: { kind: 'member.join', refs: { admission, charter } }, rule: 'not-admitted' },
+      { by: m, entry: { kind: 'member.join', refs: { admission, charter } }, rule: 'admission-used' },
+    ]),
+  );
+
+  test("member.remove: only the charter's remove set or a member's inviter removes it, and never itself", T, () =>
+    refusedEverywhere([
+      { by: m, entry: remove(c.key), rule: 'not-allowed' },
+      { by: c, entry: remove(c.key), rule: 'use-leave' },
+      { by: x, entry: remove(m.key), rule: 'not-a-member' },
     ]),
   );
 

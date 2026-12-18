@@ -1,6 +1,6 @@
 // Node options. Nothing in the SDK reads process.env: the daemon maps environment variables onto
 // these options (see @bitbreak/daemon), and library users pass them directly. Whether a colony is
-// private, its network key and its password come from the colony, never from options.
+// private comes from the colony, never from options.
 import { isKey, type Key } from './entries.js';
 
 /**
@@ -17,14 +17,18 @@ export interface Logger {
 }
 
 export interface NetworkOptions {
-  /** Multiaddrs to dial on start, besides the addresses in the colony details. */
+  /** Multiaddrs to dial on start, besides the addresses in the ticket. */
   bootstrap?: string[];
   /** LAN discovery. Defaults to true. */
   mdns?: boolean;
   /** libp2p TCP port. 0 picks a free port. Defaults to 4001. */
   tcpPort?: number;
-  /** libp2p WebSocket port. Must differ from tcpPort unless both are 0. Defaults to 4002. */
+  /** libp2p WebSocket port. Defaults to 4002. */
   wsPort?: number;
+  /** The admission host's TCP port, where ticket holders ask to be admitted. Defaults to 4004. */
+  admitTcpPort?: number;
+  /** The admission host's WebSocket port. Defaults to 4003. Non-zero ports must all differ. */
+  admitWsPort?: number;
   /** Host to listen on. Defaults to 0.0.0.0. */
   listenHost?: string;
   /** Public colonies: how often to look for the colony's nodes through the DHT. 0 disables. Defaults to 30000. */
@@ -67,7 +71,11 @@ export function resolveOptions(o: NodeOptions): ResolvedOptions {
   const net = o.network || {};
   const tcpPort = nonNeg(net.tcpPort, 4001, 'network.tcpPort');
   const wsPort = nonNeg(net.wsPort, 4002, 'network.wsPort');
-  if (tcpPort !== 0 && tcpPort === wsPort) throw new Error('network.tcpPort and network.wsPort must differ');
+  const admitTcpPort = nonNeg(net.admitTcpPort, 4004, 'network.admitTcpPort');
+  const admitWsPort = nonNeg(net.admitWsPort, 4003, 'network.admitWsPort');
+  const ports = [tcpPort, wsPort, admitTcpPort, admitWsPort].filter((p) => p !== 0);
+  if (new Set(ports).size !== ports.length)
+    throw new Error('network.tcpPort, wsPort, admitTcpPort and admitWsPort must differ, except those that are 0');
   const bootstrap = net.bootstrap ?? [];
   if (!Array.isArray(bootstrap) || !bootstrap.every((a) => typeof a === 'string'))
     throw new Error('network.bootstrap must be a list of multiaddrs');
@@ -78,6 +86,8 @@ export function resolveOptions(o: NodeOptions): ResolvedOptions {
       mdns: net.mdns ?? true,
       tcpPort,
       wsPort,
+      admitTcpPort,
+      admitWsPort,
       listenHost: net.listenHost || '0.0.0.0',
       rendezvousMs: nonNeg(net.rendezvousMs, 30000, 'network.rendezvousMs'),
     },

@@ -11,7 +11,7 @@ import {
   type BitbreakNode,
   type Hash,
 } from '../src/index.js';
-import { K, rulesCharter } from './colony.js';
+import { rulesCharter } from './colony.js';
 import { refused, replayed, signCharter, stopNodes, twoFounders, until } from './peers.js';
 
 const T = { timeout: 120000 };
@@ -140,12 +140,18 @@ describe('views', { concurrency: false }, () => {
     assert.deepEqual(
       (await b.entries('addressed-to-me')).map((e) => [e.kind, e.body.label]),
       [['task.post', 'ask']],
-      'the task addressed to a role it holds, as in its needs(); it joined with its invitation already',
+      'the task addressed to a role it holds, as in its needs(); it joined with its admission already',
     );
     await assert.rejects(b.entries('everything' as any), refused('bad_request', 'invalid-filter'));
 
     // B appends an entry without the Writer's checks: an invitation as a founding member, after founding.
-    const raw = await (b as any).held.log.append(buildEnvelope('member.invite', {}, { key: K[3], as: 'founding' }));
+    const raw = await (b as any).held.log.append(
+      buildEnvelope(
+        'member.invite',
+        {},
+        { as: 'founding', ticket: 'A'.repeat(43), uses: 1, expires: 1, approval: 'auto' },
+      ),
+    );
     await until(async () => (await a.invalid()).some((e) => e.hash === raw), 30000, 'A to find the entry invalid');
     const bad = (await a.invalid()).find((e) => e.hash === raw)!;
     assert.deepEqual(
@@ -176,6 +182,7 @@ describe('views', { concurrency: false }, () => {
     assert.ok(s.entries > 10);
     assert.equal(s.invalid, 1);
     assert.ok(s.addresses.length > 0);
+    assert.ok(s.admission!.addresses.every((x) => x.endsWith(`/p2p/${s.admission!.peer}`)));
     const o = b.ontology();
     assert.equal(o.sha256, ONTOLOGY_SHA256);
     assert.equal(ontologyHash(), o.sha256, 'the text is the version the hash names');

@@ -8,7 +8,6 @@ export type BitbreakErrorCode =
   | 'checks_failed'
   | 'claimed'
   | 'unsupported_protocol'
-  | 'wrong_password'
   | 'colony_mismatch'
   | 'block_not_found'
   | 'no_colony'

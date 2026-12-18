@@ -1,10 +1,9 @@
 // The colony's log, replayed. Reads the log in OrbitDB's order, oldest first, with each entry's
-// signer, resolved from its OrbitDB identity and cached, and its payload, which OrbitDB decrypted
-// with the colony cipher. Replay computes the state from all of it again after every update,
+// signer and its identity's public key, resolved from its OrbitDB identity and cached, its payload,
+// its `next` links and its clock. Replay computes the state from all of it again after every update,
 // debounced, so an entry that arrives late and belongs earlier in the log's order takes its place
 // (4.5). Opening also checks what only the entries can tell: that the genesis names this protocol
-// version, and that the password decrypts the log.
-import type { ColonyCipher } from './cipher.js';
+// version.
 import type { Hash, Key, RawEntry } from './entries.js';
 import { BitbreakError } from './errors.js';
 import { createLog, openLog, type LogHandle, type OpenLogOptions, type Peer } from './network.js';
@@ -13,8 +12,6 @@ import { replay, type ColonyState } from './replay.js';
 import { PROTOCOL } from './version.js';
 
 const DEBOUNCE_MS = 50;
-/** How long a node waits, after a message it couldn't decrypt and with nothing read, to report a wrong password. */
-const WRONG_PASSWORD_AFTER_MS = 2000;
 
 /** The causal links between a log's entries, which the follow feed walks. */
 export interface LogGraph {
@@ -35,7 +32,7 @@ export class ColonyLog {
   problem: BitbreakError | null = null;
   /** How many entries the log held at the last replay. */
   size = 0;
-  private readonly signers = new Map<string, Key>();
+  private readonly signers = new Map<string, { id: Key; publicKey: string }>();
   private readonly listeners = new Set<(st: ColonyState) => void>();
   private readonly waiters = new Set<() => void>();
   private dirty = true;
@@ -58,12 +55,12 @@ export class ColonyLog {
   }
 
   /** Create a new colony log, founded by this peer's member key. */
-  static async create(peer: Peer, { cipher }: { cipher: ColonyCipher | null }): Promise<ColonyLog> {
-    return new ColonyLog(await createLog(peer, { cipher }), peer.config.logger);
+  static async create(peer: Peer): Promise<ColonyLog> {
+    return new ColonyLog(await createLog(peer), peer.config.logger);
   }
 
   /** Open a colony's log by its address. See openLog for what it refuses. */
-  static async open(peer: Peer, address: string, opts: OpenLogOptions): Promise<ColonyLog> {
+  static async open(peer: Peer, address: string, opts: OpenLogOptions = {}): Promise<ColonyLog> {
     return new ColonyLog(await openLog(peer, address, opts), peer.config.logger);
   }
 
@@ -138,7 +135,7 @@ export class ColonyLog {
   /**
    * Wait until the log holds its genesis, for up to `timeoutMs`. True once it does; false when the
    * time runs out with nothing to read. Throws `unsupported_protocol` when the genesis names another
-   * protocol version, and `wrong_password` when the node can't decrypt what the colony's nodes send.
+   * protocol version.
    */
   async ready(timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
@@ -147,13 +144,6 @@ export class ColonyLog {
       if (this.problem) throw this.problem;
       if (st.genesis) return true;
       const now = Date.now();
-      const u = this.handle.undecryptable;
-      if (u.count > 0 && this.size === 0 && (now - u.first >= WRONG_PASSWORD_AFTER_MS || now >= deadline)) {
-        this.problem = new BitbreakError('wrong_password', "the password doesn't decrypt the colony's log", {
-          rule: 'wrong-password',
-        });
-        throw this.problem;
-      }
       if (now >= deadline) return false;
       await new Promise((r) => setTimeout(r, Math.min(100, deadline - now)));
     }
@@ -183,12 +173,16 @@ export class ColonyLog {
     const next = new Map<Hash, Hash[]>();
     const named = new Set<Hash>();
     for (const e of entries) {
+      const n: Hash[] = Array.isArray(e.next) ? e.next : [];
+      const who = await this.signer(e.identity);
       raw.push({
         hash: e.hash,
-        signer: await this.signer(e.identity),
+        signer: who.id,
         payload: e.payload?.op === 'ADD' ? e.payload.value : undefined,
+        next: n,
+        clock: { id: String(e.clock?.id), time: Number(e.clock?.time) },
+        identityKey: who.publicKey,
       });
-      const n: Hash[] = Array.isArray(e.next) ? e.next : [];
       next.set(e.hash, n);
       for (const h of n) named.add(h);
     }
@@ -216,16 +210,18 @@ export class ColonyLog {
   }
 
   /**
-   * The member key that signed an entry: the id of the OrbitDB identity the entry names. OrbitDB
-   * checked, before the entry joined the log, that the identity is valid and signed the entry.
+   * The member key that signed an entry, the id of the OrbitDB identity the entry names, and that
+   * identity's public key, which an honest writer's clock names. OrbitDB checked, before the entry
+   * joined the log, that the identity is valid and signed the entry.
    */
-  private async signer(identityHash: string): Promise<Key> {
+  private async signer(identityHash: string): Promise<{ id: Key; publicKey: string }> {
     const known = this.signers.get(identityHash);
     if (known !== undefined) return known;
     const identity = await this.handle.peer.orbitdb.identities.getIdentity(identityHash);
     // An identity that can't be read is no member's; Replay treats the entry as invalid.
-    if (!identity?.id) return '';
-    this.signers.set(identityHash, identity.id);
-    return identity.id;
+    if (!identity?.id) return { id: '', publicKey: '' };
+    const who = { id: identity.id as Key, publicKey: String(identity.publicKey) };
+    this.signers.set(identityHash, who);
+    return who;
   }
 }

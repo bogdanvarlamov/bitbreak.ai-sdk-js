@@ -21,9 +21,9 @@ import {
 import { K, rulesCharter } from './colony.js';
 
 describe('versions and the ontology', () => {
-  test('the SDK and the protocol share the 0.3 version line', () => {
+  test('the protocol is on the 0.4 version line; the SDK version is set by the release commit', () => {
+    assert.equal(versionLine(PROTOCOL), '0.4');
     assert.equal(versionLine(SDK_VERSION), '0.3');
-    assert.equal(versionLine(PROTOCOL), '0.3');
   });
 
   test('the bundled ontology matches its recorded hash and is version 0.3', () => {
@@ -43,8 +43,24 @@ describe('entries', () => {
   test('every protocol kind has a schema, and unknown kinds are invalid', () => {
     assert.equal(rule({ ...base, kind: 'task.teleport', body: {} }), 'schema:unknown-kind');
     assert.equal(rule({ ...base, kind: 'genesis', body: { name: 'x' } }), 'schema:protocol');
-    assert.equal(ok({ ...base, kind: 'member.invite', body: { key: K[1], as: 'member' } }), true);
-    assert.equal(rule({ ...base, kind: 'member.invite', body: { key: K[1], as: 'boss' } }), 'schema:as');
+    const invite = { as: 'member', ticket: 'A'.repeat(43), uses: 1, expires: 1, approval: 'manual' };
+    assert.equal(ok({ ...base, kind: 'member.invite', body: invite }), true);
+    assert.equal(rule({ ...base, kind: 'member.invite', body: { ...invite, as: 'boss' } }), 'schema:as');
+    assert.equal(rule({ ...base, kind: 'member.invite', body: { ...invite, ticket: 'short' } }), 'schema:ticket');
+    assert.equal(rule({ ...base, kind: 'member.invite', body: { ...invite, uses: 1001 } }), 'schema:uses');
+    assert.equal(rule({ ...base, kind: 'member.invite', body: { ...invite, approval: 'maybe' } }), 'schema:approval');
+    assert.equal(rule({ ...base, kind: 'member.invite', body: { ...invite, role: 'Lead' } }), 'schema:role');
+    const admit = { key: K[1], peer: '12D3KooWpeer', enc: 'A'.repeat(43) };
+    assert.equal(rule({ ...base, kind: 'member.admit', refs: { invitation: 'hash000001' }, body: admit }), null);
+    assert.equal(
+      rule({ ...base, kind: 'member.admit', refs: { invitation: 'hash000001' }, body: { ...admit, enc: 'x' } }),
+      'schema:enc',
+    );
+    assert.equal(rule({ ...base, kind: 'member.remove', body: { key: 'nope' } }), 'schema:key');
+    assert.equal(
+      rule({ ...base, kind: 'member.join', refs: { invitation: 'hash000001' }, body: {} }),
+      'schema:unexpected-ref:invitation',
+    );
   });
 
   test('references are checked by name and shape', () => {

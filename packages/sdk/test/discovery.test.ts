@@ -1,10 +1,10 @@
-// Finding the colony's nodes (3.5). Tests run without mDNS, and colony details name only the
-// inviter's node and the nodes it knows. The founder invites a judge and the co-founder invites a
-// worker, so neither's details name the other's node. The judge must still reach the worker's node
+// Finding the colony's nodes (3.5). Tests run without mDNS, and a ticket names only the inviter's
+// node and the nodes it knows. The founder invites a judge and the co-founder invites a worker, so
+// neither's ticket names the other's node. The judge must still reach the worker's node
 // through the colony's topic: only that node holds the worker's results.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { acceptIfChecksPass, mock, parseColonyDetails, type BitbreakNode } from '../src/index.js';
+import { acceptIfChecksPass, mock, parseTicket, type BitbreakNode } from '../src/index.js';
 import { connected, logLines, peerIdOf, replayed, signCharter, startNode, stopNodes, until } from './peers.js';
 
 const T = { timeout: 120000 };
@@ -25,26 +25,25 @@ describe('the colony topic', { concurrency: false }, () => {
     T,
     async () => {
       await f.found({ name: 'topic', private: true });
-      await c.open((await f.invite(c.key)).details);
+      await c.open((await f.invite({ approval: 'auto' })).ticket);
       await c.join();
       await until(async () => (await f.colony()).foundingMembers.includes(c.key), 30000, 'F to see C join');
       await signCharter(f, c, '# Charter\n\nPurpose: tests.\n');
 
-      const toJudge = parseColonyDetails((await f.invite(j.key)).details);
-      const toWorker = parseColonyDetails((await c.invite(w.key)).details);
+      const toJudge = parseTicket((await f.invite({ approval: 'auto' })).ticket);
+      const toWorker = parseTicket((await c.invite({ approval: 'auto' })).ticket);
       assert.ok(
         toJudge.bootstrap.every((a) => a.endsWith(`/p2p/${peerIdOf(f)}`)),
-        "the judge's details name only the founder's node",
+        "the judge's ticket names only the founder's node",
       );
       await j.open(toJudge);
       await w.open(toWorker);
       assert.ok(
         toWorker.bootstrap.every((a) => !a.includes(peerIdOf(j))),
-        "the worker's details don't name the judge's node",
+        "the worker's ticket doesn't name the judge's node",
       );
-      // open() resolves once the genesis arrived; an invitation another node wrote can come after it.
-      for (const n of [j, w])
-        await until(async () => (await n.needs()).invitation, 30000, 'each to see its invitation');
+      // open() resolves once the genesis arrived; an admission another node wrote can come after it.
+      for (const n of [j, w]) await until(async () => (await n.needs()).admission, 30000, 'each to see its admission');
       const joins = [await j.join(), await w.join()];
       await until(() => joins.every((h) => replayed(f, h)), 30000, 'F to replay both joins');
       await until(() => connected(j, w), 30000, 'the judge to reach the worker through the colony topic');

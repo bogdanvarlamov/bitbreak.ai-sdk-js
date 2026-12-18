@@ -1,16 +1,25 @@
 // The Node API: one member key, serving one colony. Every call that writes goes through the Writer,
 // which checks the entry with Replay's guard before it appends; every read is a view of the state
 // Replay computed from the log. The node makes its member key on first start, before any colony
-// exists, so the operator can give it to an inviter. Its networking starts with a colony: a private
-// colony's network key decides which nodes it can reach at all.
-import { randomBytes } from 'node:crypto';
+// exists. Its networking starts with a colony: a main host for Helia and the log, gated to members
+// in a private colony, and an admission host where ticket holders ask to be admitted.
 import path from 'node:path';
+import { generateKeyPair } from '@libp2p/crypto/keys';
+import { multiaddr } from '@multiformats/multiaddr';
+import {
+  AdmissionDesk,
+  requestAdmission,
+  signedBytes,
+  startAdmissionHost,
+  ticketSignature,
+  type AdmissionHost,
+  type AdmissionRequest,
+  type AdmissionRequestView,
+} from './admission.js';
 import { getBytes, getRecord, pin, putBytes, putRecord } from './blocks.js';
 import { runChecks, type Check, type CheckInput, type ChecksSpec } from './checks.js';
-import { ColonyCipher } from './cipher.js';
-import { DataDir, type ColonyFile, type ColonySecret } from './datadir.js';
+import { DataDir, type ColonyFile } from './datadir.js';
 import { deliver as storeOutput, toOutput } from './delivery.js';
-import { formatColonyDetails, parseColonyDetails, type ColonyDetails } from './details.js';
 import { follow as followLog, type FollowItem, type FollowOptions } from './follow.js';
 import {
   PLAN_CLOSED,
@@ -27,7 +36,16 @@ import type { AcceptFn, HandlerResult, JudgeWithOptions, Registration, WorkOptio
 import { JudgeRuntime, type Review } from './judging.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
-import { addressesOf, createPeer, stopPeer, type Peer } from './network.js';
+import { MembershipRuntime } from './membership.js';
+import {
+  addressesOf,
+  createPeer,
+  loadOrCreateLibp2pKey,
+  peerIdIn,
+  stopPeer,
+  transportPeerId,
+  type Peer,
+} from './network.js';
 import { ONTOLOGY_SHA256, ontologyText } from './ontology.js';
 import { resolveOptions, type Logger, type NodeOptions, type ResolvedOptions } from './options.js';
 import {
@@ -44,7 +62,7 @@ import {
   planViews,
   taskView,
   toFilter,
-  usableInvitation,
+  usableAdmission,
   type ColonyView,
   type EntryFilter,
   type EntryView,
@@ -67,12 +85,19 @@ import {
   type VersionInfo,
 } from './replay.js';
 import { fetchArtifact, type Artifact, type Result, type ResultRecord } from './results.js';
+import { formatTicket, parseTicket, type Ticket } from './ticket.js';
 import { PROTOCOL, SDK_VERSION } from './version.js';
 import { WorkerRuntime } from './worker.js';
 import { Writer, type Draft } from './writer.js';
 
 /** How long open() waits for the colony's nodes, unless told otherwise. */
 const OPEN_TIMEOUT_MS = 30_000;
+/** How long open() waits for the inviter to approve the admission, unless told otherwise. */
+const APPROVAL_TIMEOUT_MS = 600_000;
+/** How often open() sends a pending admission request again. */
+const RESEND_MS = 2000;
+/** How long a ticket can be redeemed, unless the invitation says otherwise. */
+const DEFAULT_TICKET_MS = 24 * 3600 * 1000;
 /** How long fetching a block waits for the colony's nodes, unless told otherwise (14.2). */
 const BLOCK_TIMEOUT_MS = 15_000;
 /** Text results up to this size are stored inside the result record. */
@@ -83,15 +108,34 @@ const MAX_CHECK_NAME = 200;
 
 export interface FoundOptions {
   name: string;
-  /** Admit only nodes that hold the colony's network key. Defaults to false: the public network. */
+  /** Members only may connect to the colony's nodes. Defaults to false: anyone can connect and read. */
   private?: boolean;
-  /** Encrypt the colony's entries and blocks with this password. */
-  password?: string;
 }
 
 export interface OpenOptions {
-  /** How long to wait for the colony's nodes to send its log. Defaults to 30000. */
+  /** How this member shows to the inviter while it waits for approval. */
+  name?: string;
+  /** How long to wait for the inviter to approve the admission. Defaults to 600000. */
+  approvalTimeoutMs?: number;
+  /** How long to wait for the colony's nodes to send its log, once admitted. Defaults to 30000. */
   timeoutMs?: number;
+}
+
+export interface InviteOptions {
+  /** A role the charter defines, which the members admitted with the ticket hold. */
+  role?: string;
+  /** How many keys the ticket admits. Defaults to 1. */
+  uses?: number;
+  /** How long the ticket can be redeemed, by the inviter's clock. Defaults to 24 h. */
+  expiresInMs?: number;
+  /** How long the membership lasts from now; the inviter's node removes the member after it. Defaults to no end. */
+  untilInMs?: number;
+  /** `auto` admits every valid request at once; `manual` waits for admit(). Defaults to `manual`. */
+  approval?: 'auto' | 'manual';
+  /** Addresses where other nodes reach this node's main host, such as a tunnel's. Put in the ticket. */
+  publicAddrs?: string[];
+  /** Addresses where ticket holders reach this node's admission host. Put in the ticket. */
+  publicAdmitAddrs?: string[];
 }
 
 /** A task to post. The node adds the charter in force, which the task runs under. */
@@ -160,8 +204,9 @@ export interface NodeStatus {
     name: string;
     state: ColonyStateName | null;
     private: boolean;
-    encrypted: boolean;
   } | null;
+  /** This node's admission host, while it holds a colony: its peer id and listen addresses. */
+  admission: { peer: string; addresses: string[] } | null;
   /** How many of the colony's nodes this node syncs the log with. */
   peers: number;
   /** When this node last received entries from another node, by its clock. */
@@ -199,14 +244,15 @@ export interface ProposeOptions {
   reason?: 'done' | 'dissolved';
 }
 
-/** A colony this node holds, with its network, log and Writer. */
+/** A colony this node holds, with its network, log, Writer, admission host and membership runtime. */
 interface Held {
   peer: Peer;
   log: ColonyLog;
   writer: Writer;
-  cipher: ColonyCipher | null;
   file: ColonyFile;
-  secret: ColonySecret;
+  admission: AdmissionHost;
+  desk: AdmissionDesk;
+  membership: MembershipRuntime;
 }
 
 /** Start a node on a data dir. A data dir that holds a colony opens it again. */
@@ -263,40 +309,39 @@ export class BitbreakNode {
 
   /**
    * Found a colony: a new log whose first entry is the genesis, with this node's key as the
-   * founder. Returns the colony details to pass to the keys the founder invites.
+   * founder, its main peer id and its encryption key. A private colony's nodes connect only to
+   * members. Returns the colony's state.
    */
-  async found({ name, private: isPrivate = false, password }: FoundOptions): Promise<string> {
+  async found({ name, private: isPrivate = false }: FoundOptions): Promise<ColonyView> {
     return this.serial(async () => {
       this.dataDir.assertCanHold(null);
+      if (typeof isPrivate !== 'boolean')
+        throw new BitbreakError('bad_request', 'private is true or false', { rule: 'invalid-options' });
+      const enc = this.dataDir.loadOrCreateEncryptionKey();
       const genesis: Draft = {
         kind: 'genesis',
-        body: { name, protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder: this.key },
-      };
-      schemaCheck(genesis);
-      checkPassword(password);
-      const networkKey = isPrivate ? randomBytes(32).toString('hex') : null;
-      const peer = await this.startPeer(networkKey, []);
-      let log: ColonyLog | null = null;
-      try {
-        const cipher = password ? new ColonyCipher(password) : null;
-        log = await ColonyLog.create(peer, { cipher });
-        const writer = new Writer(log, this.key);
-        await writer.write(genesis);
-        const file: ColonyFile = {
-          address: log.address,
+        body: {
           name,
+          protocol: PROTOCOL,
+          ontology: ONTOLOGY_SHA256,
           founder: this.key,
           private: isPrivate,
-          encrypted: !!password,
-          bootstrap: [],
-        };
-        const secret: ColonySecret = {};
-        if (networkKey) secret.networkKey = networkKey;
-        if (password) secret.password = password;
-        this.dataDir.save(file, secret);
-        this.hold({ peer, log, writer, cipher, file, secret });
+          peer: await transportPeerId(this.dataDir, this.logger),
+          enc: enc.publicKey,
+        },
+      };
+      schemaCheck(genesis);
+      const peer = await this.startPeer(isPrivate, []);
+      let log: ColonyLog | null = null;
+      try {
+        log = await ColonyLog.create(peer);
+        const writer = new Writer(log, this.key);
+        await writer.write(genesis);
+        const file: ColonyFile = { address: log.address, name, founder: this.key, private: isPrivate, bootstrap: [] };
+        this.dataDir.save(file);
+        await this.hold(peer, log, writer, file);
         this.logger.info(`🟢 founded colony "${name}" at ${log.address}`);
-        return this.details();
+        return colonyView(log.state, file);
       } catch (err) {
         await log?.close();
         await stopPeer(peer);
@@ -306,23 +351,28 @@ export class BitbreakNode {
   }
 
   /**
-   * Open a colony from its details: connect to its nodes, sync its log, and resolve with its state
-   * once the genesis has arrived. Opening the colony this node already holds changes nothing.
+   * Redeem a ticket and open its colony: ask the inviter's node to admit this node's key, waiting
+   * while the inviter approves (sending the request again every 2 s), then connect to the colony's
+   * nodes, sync its log, and resolve with its state once the genesis has arrived. Still pending
+   * after `approvalTimeoutMs`: `wrong_state` (`admission-pending`) with the request id in `details`;
+   * calling open() again goes on waiting. Opening the colony this node already holds changes nothing.
+   * Join with join() once the charter is read.
    */
-  async open(details: string | ColonyDetails, { timeoutMs = OPEN_TIMEOUT_MS }: OpenOptions = {}): Promise<ColonyView> {
+  async open(ticket: string | Ticket, opts: OpenOptions = {}): Promise<ColonyView> {
+    const { name, approvalTimeoutMs = APPROVAL_TIMEOUT_MS, timeoutMs = OPEN_TIMEOUT_MS } = opts;
     return this.serial(async () => {
-      const d = parseColonyDetails(typeof details === 'string' ? details : formatColonyDetails(details));
-      this.dataDir.assertCanHold(d.address);
+      const t = parseTicket(typeof ticket === 'string' ? ticket : formatTicket(ticket));
+      this.dataDir.assertCanHold(t.address);
       if (this.held) return colonyView(await this.held.log.refresh(), this.held.file);
+      await this.redeem(t, name, approvalTimeoutMs);
       const deadline = Date.now() + timeoutMs;
-      const peer = await this.startPeer(d.networkKey ?? null, d.bootstrap);
+      const peer = await this.startPeer(t.private, t.bootstrap);
       let log: ColonyLog | null = null;
       try {
-        const cipher = d.password ? new ColonyCipher(d.password) : null;
-        log = await ColonyLog.open(peer, d.address, { cipher, timeoutMs });
-        if (log.founder !== d.founder)
-          throw new BitbreakError('bad_request', "the details name another founder than the colony's log does", {
-            rule: 'invalid-details',
+        log = await ColonyLog.open(peer, t.address, { timeoutMs });
+        if (log.founder !== t.founder)
+          throw new BitbreakError('bad_request', "the ticket names another founder than the colony's log does", {
+            rule: 'invalid-ticket',
           });
         if (!(await log.ready(Math.max(1000, deadline - Date.now()))))
           throw new BitbreakError(
@@ -330,19 +380,24 @@ export class BitbreakNode {
             `no node of the colony sent its entries within ${timeoutMs} ms: check that a member's node is online`,
             { rule: 'colony-unreachable' },
           );
+        const g = log.state.genesis!;
+        if (g.private !== t.private)
+          throw new BitbreakError(
+            'bad_request',
+            'the ticket says the colony is private, and its genesis does not agree',
+            {
+              rule: 'invalid-ticket',
+            },
+          );
         const file: ColonyFile = {
           address: log.address,
-          name: log.state.genesis!.name,
+          name: g.name,
           founder: log.founder,
-          private: d.networkKey !== undefined,
-          encrypted: d.password !== undefined,
-          bootstrap: d.bootstrap,
+          private: g.private,
+          bootstrap: t.bootstrap,
         };
-        const secret: ColonySecret = {};
-        if (d.networkKey) secret.networkKey = d.networkKey;
-        if (d.password) secret.password = d.password;
-        this.dataDir.save(file, secret);
-        this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
+        this.dataDir.save(file);
+        await this.hold(peer, log, new Writer(log, this.key), file);
         this.logger.info(`🟢 opened colony "${file.name}" at ${log.address}`);
         return colonyView(log.state, file);
       } catch (err) {
@@ -354,30 +409,89 @@ export class BitbreakNode {
   }
 
   /**
-   * Invite a key: as a founding member while the colony is founding, and as a member once it is
-   * active. Returns the invitation, and the colony details to pass to the key's operator.
+   * Invite: write an invitation with a new ticket key, and return the invitation and the ticket to
+   * pass to the person invited. The ticket holds the key's secret, which this node doesn't keep:
+   * treat it as a password. As a founding member while the colony is founding, as a member once it
+   * is active, with the charter's `role` if given. Defaults: one use, redeemable for 24 h, manual
+   * approval, no end to the membership.
    */
-  async invite(key: Key): Promise<{ invitation: Hash; details: string }> {
-    const invitation = await this.writer().write((st) => ({
+  async invite(opts: InviteOptions = {}): Promise<{ invitation: Hash; ticket: string }> {
+    const h = this.need();
+    const { role, uses = 1, approval = 'manual' } = opts;
+    const expiresInMs = duration(opts.expiresInMs ?? DEFAULT_TICKET_MS, 'expiresInMs');
+    const untilInMs = opts.untilInMs === undefined ? undefined : duration(opts.untilInMs, 'untilInMs');
+    const bootstrap = withPeerId(opts.publicAddrs, h.peer.ipfs.libp2p.peerId.toString(), 'publicAddrs');
+    const admitAddrs = withPeerId(opts.publicAdmitAddrs, h.admission.peerId, 'publicAdmitAddrs');
+    const key = await generateKeyPair('Ed25519');
+    const now = Date.now();
+    const invitation = await h.writer.write((st) => ({
       kind: 'member.invite',
-      body: { key, as: st.colony === 'founding' ? 'founding' : 'member' },
+      body: {
+        as: st.colony === 'founding' ? 'founding' : 'member',
+        role,
+        ticket: Buffer.from(key.publicKey.raw).toString('base64url'),
+        uses,
+        expires: now + expiresInMs,
+        approval,
+        until: untilInMs === undefined ? undefined : now + untilInMs,
+      },
     }));
-    return { invitation, details: this.details() };
+    const ticket = formatTicket({
+      protocol: PROTOCOL,
+      address: h.file.address,
+      name: h.file.name,
+      founder: h.file.founder,
+      private: h.file.private,
+      invitation,
+      admitters: [{ peer: h.admission.peerId, addrs: [...new Set([...h.admission.addresses(), ...admitAddrs])] }],
+      bootstrap: [...new Set([...addressesOf(h.peer), ...bootstrap, ...h.file.bootstrap])],
+      secret: Buffer.from(key.raw).toString('base64url'),
+    });
+    return { invitation, ticket };
+  }
+
+  /** Revoke one of this member's invitations, so its ticket admits nobody more. */
+  async uninvite(invitation: Hash): Promise<Hash> {
+    return this.writer().write({ kind: 'member.uninvite', refs: { invitation } });
+  }
+
+  /** The admission requests waiting for this member's approval, at this node. */
+  admissions(): AdmissionRequestView[] {
+    return this.need().desk.list();
+  }
+
+  /** Admit a waiting request: write its `member.admit`. Resolves with the entry's hash. */
+  async admit(request: string): Promise<Hash> {
+    return this.need().desk.admit(request);
+  }
+
+  /** Refuse a waiting request. */
+  refuse(request: string): void {
+    this.need().desk.refuse(request);
   }
 
   /**
-   * Join with this key's invitation. Once the colony is active, the join accepts the charter in
+   * Remove a member, or a key admitted that hasn't joined. The charter's `remove` set may, and a
+   * member's inviter may. Its entries that the removal's writer hadn't seen stop counting, and
+   * every member's node stops connecting to its node.
+   */
+  async remove(key: Key, { reason }: { reason?: string } = {}): Promise<Hash> {
+    return this.writer().write({ kind: 'member.remove', body: { key, reason } });
+  }
+
+  /**
+   * Join with this key's admission. Once the colony is active, the join accepts the charter in
    * force. `name` is how the member shows to others.
    */
   async join({ name }: { name?: string } = {}): Promise<Hash> {
     return this.writer().write((st) => {
       if (isActiveMember(st, this.key))
         throw new BitbreakError('wrong_state', 'this key is already a member', { rule: 'already-member' });
-      // The earliest invitation it can join with, else its last one, so the guard says why it can't.
-      const mine = [...st.invitations.values()].filter((i) => i.key === this.key);
-      const inv = usableInvitation(st, this.key) ?? mine.at(-1);
-      if (!inv) throw new BitbreakError('not_allowed', 'no member has invited this key', { rule: 'not-invited' });
-      return { kind: 'member.join', refs: joinRefs(st, inv.hash), body: name === undefined ? {} : { name } };
+      // The admission it can join with, else its last one, so the guard says why it can't.
+      const mine = [...st.admissions.values()].filter((a) => a.key === this.key);
+      const adm = usableAdmission(st, this.key)?.hash ?? mine.at(-1)?.hash;
+      if (!adm) throw new BitbreakError('not_allowed', 'no member has admitted this key', { rule: 'not-admitted' });
+      return { kind: 'member.join', refs: joinRefs(st, adm), body: name === undefined ? {} : { name } };
     });
   }
 
@@ -489,7 +603,6 @@ export class BitbreakNode {
     const { t } = claimInfo(await h.writer.check(draft('pending')), claim);
     const stored = await storeOutput({ label: t.label }, out, {
       ipfs: h.peer.ipfs,
-      cipher: h.cipher,
       inlineMaxBytes: INLINE_MAX_BYTES,
       outputDir: path.join(this.dataDir.path, 'output'),
       warn: (m) => this.logger.warn(`⚠️  ${m}`),
@@ -508,7 +621,7 @@ export class BitbreakNode {
       meta: r.meta,
       completed_at: Date.now(),
     };
-    const cid = await putRecord(h.peer.ipfs, record, { cipher: h.cipher });
+    const cid = await putRecord(h.peer.ipfs, record);
     await this.keep([cid]);
     return h.writer.write(draft(cid));
   }
@@ -578,23 +691,23 @@ export class BitbreakNode {
     return this.writer().write({ kind, refs: refs ?? {}, to, body: content });
   }
 
-  /** Store bytes as a block, encrypted when the colony has a password, and keep it. Returns its CID. */
+  /** Store bytes as a block, and keep it. Returns its CID. */
   async putBlock(bytes: Uint8Array | string): Promise<string> {
     const h = this.need();
     if (typeof bytes !== 'string' && !(bytes instanceof Uint8Array))
       throw new BitbreakError('bad_request', 'a block holds bytes or text', { rule: 'schema:block' });
-    const cid = await putBytes(h.peer.ipfs, bytes, { cipher: h.cipher });
+    const cid = await putBytes(h.peer.ipfs, bytes);
     await this.keep([cid]);
     return cid;
   }
 
   /**
-   * Fetch a block by its CID, from this node or another, checked against the CID and decrypted
-   * when the colony has a password. Fails with `block_not_found` after `timeoutMs`, 15 s by default.
+   * Fetch a block by its CID, from this node or another, checked against the CID. Fails with
+   * `block_not_found` after `timeoutMs`, 15 s by default.
    */
   async getBlock(cid: string, { timeoutMs = BLOCK_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<Uint8Array> {
     const h = this.need();
-    return getBytes(h.peer.ipfs, cid, { cipher: h.cipher, timeoutMs });
+    return getBytes(h.peer.ipfs, cid, { timeoutMs });
   }
 
   // ---- reading ------------------------------------------------------------------------------------
@@ -651,8 +764,8 @@ export class BitbreakNode {
       d = t.deliveries.find((x) => x.verdict?.verdict === 'accept');
       if (!d) throw new BitbreakError('wrong_state', `the task is ${t.state}, not accepted`, { rule: 'not-accepted' });
     }
-    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
-    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs });
     if (!artifact.ok)
       throw new BitbreakError('block_not_found', `the result of ${t.label} can't be read: ${artifact.error}`, {
         rule: 'block-not-found',
@@ -662,10 +775,13 @@ export class BitbreakNode {
 
   /**
    * What needs a member, this node's by default: tasks addressed to it or its roles that it can
-   * claim, deliveries waiting for its verdict, versions waiting for its signature, and its invitation.
+   * claim, deliveries waiting for its verdict, versions waiting for its signature, its admission
+   * while it hasn't joined, and, for this node's key, the admission requests waiting for its approval.
    */
   async needs(key: Key = this.key): Promise<NeedsView> {
-    return needsView(await this.state(), key, Date.now());
+    const view = needsView(await this.state(), key, Date.now());
+    if (key === this.key) view.admissions = this.need().desk.list();
+    return view;
   }
 
   /**
@@ -687,7 +803,17 @@ export class BitbreakNode {
     if (this.stopped) throw new Error('the node has stopped');
     const base = { key: this.key, sdk: SDK_VERSION, protocol: PROTOCOL };
     const h = this.held;
-    if (!h) return { ...base, colony: null, peers: 0, lastUpdate: null, entries: 0, invalid: 0, addresses: [] };
+    if (!h)
+      return {
+        ...base,
+        colony: null,
+        admission: null,
+        peers: 0,
+        lastUpdate: null,
+        entries: 0,
+        invalid: 0,
+        addresses: [],
+      };
     const st = await h.log.refresh();
     const { peers, lastUpdate } = h.log.status();
     return {
@@ -697,8 +823,8 @@ export class BitbreakNode {
         name: h.file.name,
         state: st.colony,
         private: h.file.private,
-        encrypted: h.file.encrypted,
       },
+      admission: { peer: h.admission.peerId, addresses: h.admission.addresses() },
       peers,
       lastUpdate,
       entries: h.log.size,
@@ -767,6 +893,8 @@ export class BitbreakNode {
       const h = this.held;
       this.held = null;
       if (h) {
+        h.membership.stop();
+        await h.admission.stop().catch(() => {});
         await h.log.close();
         await stopPeer(h.peer);
       }
@@ -775,30 +903,49 @@ export class BitbreakNode {
 
   // ---- internals ----------------------------------------------------------------------------------
 
-  /** Hold a colony, and start the runtimes on its log. */
-  private hold(h: Held) {
-    this.held = h;
-    this.worker.attach(h.log);
-    this.judging.attach(h.log);
+  /** Hold a colony: start its admission host and membership runtime, and the runtimes on its log. */
+  private async hold(peer: Peer, log: ColonyLog, writer: Writer, file: ColonyFile) {
+    const net = this.opts.network;
+    const admitKey = await loadOrCreateLibp2pKey(this.dataDir.admitKeyFile, this.logger);
+    let desk: AdmissionDesk | null = null;
+    const admission = await startAdmissionHost({
+      privateKey: admitKey,
+      listen: [`/ip4/${net.listenHost}/tcp/${net.admitTcpPort}`, `/ip4/${net.listenHost}/tcp/${net.admitWsPort}/ws`],
+      onRequest: (request, remotePeer) => desk!.handle(request, remotePeer),
+      logger: this.logger,
+    });
+    desk = new AdmissionDesk({
+      state: () => log.refresh(),
+      me: this.key,
+      admitPeerId: admission.peerId,
+      address: log.address,
+      writeAdmit: (r: AdmissionRequest) =>
+        writer.write({
+          kind: 'member.admit',
+          refs: { invitation: r.invitation },
+          body: { key: r.key, peer: r.peer, enc: r.enc },
+        }),
+      verify: (sig, publicKey, data) => peer.orbitdb.identities.verify(sig, publicKey, data),
+      logger: this.logger,
+    });
+    const pins = file.bootstrap.map(peerIdIn).filter((id): id is string => id !== null);
+    const membership = new MembershipRuntime({ peer, log, writer, me: this.key, pins, logger: this.logger });
+    this.held = { peer, log, writer, file, admission, desk, membership };
+    this.worker.attach(log);
+    this.judging.attach(log);
   }
 
   /** Open the colony the data dir holds, as on a restart. Its log is on this node's storage. */
   private async reopen() {
     const file = this.dataDir.colony();
     if (!file) return;
-    const secret = this.dataDir.secret();
-    if (file.private && !secret.networkKey)
-      throw new Error(`the data dir ${this.dataDir.path} holds a private colony but not its network key`);
-    if (file.encrypted && !secret.password)
-      throw new Error(`the data dir ${this.dataDir.path} holds a colony with a password but not the password`);
-    const peer = await this.startPeer(file.private ? secret.networkKey! : null, file.bootstrap);
+    const peer = await this.startPeer(file.private, file.bootstrap);
     let log: ColonyLog | null = null;
     try {
-      const cipher = file.encrypted ? new ColonyCipher(secret.password!) : null;
-      log = await ColonyLog.open(peer, file.address, { cipher });
+      log = await ColonyLog.open(peer, file.address);
       await log.refresh();
       if (log.problem) throw log.problem;
-      this.hold({ peer, log, writer: new Writer(log, this.key), cipher, file, secret });
+      await this.hold(peer, log, new Writer(log, this.key), file);
     } catch (err) {
       await log?.close();
       await stopPeer(peer);
@@ -806,14 +953,72 @@ export class BitbreakNode {
     }
   }
 
-  private startPeer(networkKey: string | null, bootstrap: string[]): Promise<Peer> {
+  private startPeer(isPrivate: boolean, bootstrap: string[]): Promise<Peer> {
     return createPeer({
       dataDir: this.dataDir,
       network: this.opts.network,
-      networkKey,
+      private: isPrivate,
       bootstrap,
       logger: this.logger,
     });
+  }
+
+  /**
+   * Ask the ticket's admitters to admit this node's key, until one admits it. A pending request is
+   * sent again every 2 s until `approvalTimeoutMs` has passed. The request is signed by the ticket's
+   * secret and the member key, and sent from this node's transport key, whose peer id it binds.
+   */
+  private async redeem(t: Ticket, name: string | undefined, approvalTimeoutMs: number): Promise<Hash> {
+    const enc = this.dataDir.loadOrCreateEncryptionKey();
+    const privateKey = await loadOrCreateLibp2pKey(this.dataDir.transportKeyFile, this.logger);
+    const peer = await transportPeerId(this.dataDir, this.logger);
+    const bases = [...new Set(t.admitters.map((a) => a.peer))].map((admitter) => ({
+      protocol: PROTOCOL,
+      address: t.address,
+      invitation: t.invitation,
+      admitter,
+      key: this.key,
+      peer,
+      enc: enc.publicKey,
+      ...(name === undefined ? {} : { name }),
+    }));
+    const bytes = bases.map((b) => signedBytes(b));
+    const member = await this.dataDir.signAsMember(bytes);
+    const requests = new Map<string, AdmissionRequest>();
+    for (let i = 0; i < bases.length; i++) {
+      requests.set(bases[i].admitter, {
+        ...bases[i],
+        identity: member.identity,
+        ticketSig: await ticketSignature(t.secret, bytes[i]),
+        memberSig: member.signatures[i],
+      });
+    }
+    const deadline = Date.now() + approvalTimeoutMs;
+    let pending: string | null = null;
+    for (;;) {
+      let answer;
+      try {
+        answer = await requestAdmission({ privateKey, ticket: t, requests });
+      } catch (err) {
+        // Once the admitter has the request, a lost connection waits like a pending answer.
+        if (pending === null || Date.now() >= deadline) throw err;
+      }
+      if (answer?.status === 'admitted') {
+        this.logger.info(`🎟️  admitted to colony "${t.name}"`);
+        return answer.entry;
+      }
+      if (answer?.status === 'refused')
+        throw new BitbreakError(answer.code, `the inviter's node refused the ticket: ${answer.message}`, {
+          rule: answer.rule,
+        });
+      if (answer?.status === 'pending') pending = answer.request;
+      if (Date.now() >= deadline)
+        throw new BitbreakError('wrong_state', `the admission request ${pending} waits for the inviter's approval`, {
+          rule: 'admission-pending',
+          details: { request: pending },
+        });
+      await new Promise((r) => setTimeout(r, Math.min(RESEND_MS, Math.max(0, deadline - Date.now()))));
+    }
   }
 
   private postDraft(st: ColonyState, task: TaskSpec): Draft {
@@ -883,7 +1088,7 @@ export class BitbreakNode {
     const h = this.need();
     let record: ResultRecord;
     try {
-      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { cipher: h.cipher, timeoutMs });
+      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs });
     } catch (err: any) {
       const error = `can't fetch the result record ${d.result}: ${err.message}`;
       return {
@@ -892,7 +1097,7 @@ export class BitbreakNode {
         input: { retrievable: false, error, text: null, bytes: 0, contentType: d.contentType },
       };
     }
-    const artifact = await fetchArtifact(h.peer.ipfs, record, { cipher: h.cipher, timeoutMs });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs });
     return {
       record,
       artifact,
@@ -920,7 +1125,7 @@ export class BitbreakNode {
   private need(): Held {
     if (this.stopped) throw new Error('the node has stopped');
     if (!this.held)
-      throw new BitbreakError('no_colony', 'this node holds no colony yet: found one, or open one from its details', {
+      throw new BitbreakError('no_colony', 'this node holds no colony yet: found one, or open one with a ticket', {
         rule: 'no-colony',
       });
     return this.held;
@@ -933,20 +1138,6 @@ export class BitbreakNode {
   /** The state replayed from every entry the log holds now. */
   private state(): Promise<ColonyState> {
     return this.need().log.refresh();
-  }
-
-  /** The held colony's details, with this node's addresses first. */
-  private details(): string {
-    const h = this.need();
-    return formatColonyDetails({
-      protocol: PROTOCOL,
-      address: h.file.address,
-      name: h.file.name,
-      founder: h.file.founder,
-      bootstrap: [...new Set([...addressesOf(h.peer), ...h.file.bootstrap])],
-      networkKey: h.secret.networkKey,
-      password: h.secret.password,
-    });
   }
 
   /** Run founding, opening and stopping one at a time. */
@@ -1061,7 +1252,31 @@ function schemaCheck(d: Draft) {
   }
 }
 
-function checkPassword(password: unknown) {
-  if (password !== undefined && (typeof password !== 'string' || !password))
-    throw new BitbreakError('bad_request', 'a colony password is a non-empty string', { rule: 'invalid-password' });
+/** A duration option in milliseconds, or `bad_request`. */
+function duration(ms: unknown, name: string): number {
+  if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0)
+    throw new BitbreakError('bad_request', `${name} is a whole number of milliseconds`, { rule: 'invalid-options' });
+  return ms;
+}
+
+/**
+ * Multiaddrs for a ticket, each ending in `/p2p/<peer>` of the host they reach. An address without
+ * a peer id gets it; one that names another peer, or isn't a multiaddr, is `bad_request`.
+ */
+function withPeerId(addrs: unknown, peer: string, name: string): string[] {
+  if (addrs === undefined) return [];
+  const bad = (why: string) => new BitbreakError('bad_request', `${name}: ${why}`, { rule: 'invalid-address' });
+  if (!Array.isArray(addrs)) throw bad('expected a list of multiaddrs');
+  return addrs.map((a) => {
+    if (typeof a !== 'string') throw bad('expected a list of multiaddrs');
+    try {
+      multiaddr(a);
+    } catch {
+      throw bad(`"${a}" is not a multiaddr`);
+    }
+    const id = peerIdIn(a);
+    if (id === null) return `${a}/p2p/${peer}`;
+    if (id !== peer) throw bad(`"${a}" names another peer than this node's`);
+    return a;
+  });
 }

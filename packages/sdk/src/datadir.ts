@@ -1,17 +1,18 @@
-// The data dir: everything one node keeps. Its member key, made on first start and reused after
-// that; its copy of the colony's log and its blocks; and the colony it holds, at most one. The
-// directory is readable only by the operator's account, because it holds the member key and, for a
-// private or password-protected colony, the network key and the password. None of them ever goes
-// into the log or a block.
+// The data dir: everything one node keeps. Its keys, made on first use and reused after that; its
+// copy of the colony's log and its blocks; and the colony it holds, at most one. The directory is
+// readable only by the operator's account, because it holds the node's private keys. None of them
+// ever goes into the log or a block, and tickets are never kept here.
 //
 //   colony.json         the colony this data dir holds: address, name, founder and how to reach it
-//   colony.secret.json  the colony's network key and password
-//   libp2p.key          the transport key, so the node's peer id survives a restart
+//   libp2p.key          the transport key, so the node's main peer id survives a restart
+//   admit.key           the admission host's key, so its peer id in tickets survives a restart
+//   encryption.key      the member's X25519 key, whose public half its admission records
 //   orbitdb/keystore/   the member key, in OrbitDB's keystore
 //   orbitdb/<address>/  the log's heads and index
 //   blocks/             the blockstore: log entries, identities and blocks
 //   judged.txt          the deliveries the judge runtime has judged, one hash per line
 import { spawnSync } from 'node:child_process';
+import { createPrivateKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,7 +24,8 @@ import { BitbreakError } from './errors.js';
 export const MEMBER_KEY_ID = 'member';
 
 const COLONY_FILE = 'colony.json';
-const SECRET_FILE = 'colony.secret.json';
+/** 0.3 kept a colony's network key and password here. A data dir that still has one drops it. */
+const OLD_SECRET_FILE = 'colony.secret.json';
 
 /** What a data dir records about the colony it holds. None of it is secret. */
 export interface ColonyFile {
@@ -32,18 +34,24 @@ export interface ColonyFile {
   name: string;
   /** The founder's member key, which the log's name commits to. */
   founder: Key;
-  /** A private colony admits only nodes that hold its network key. */
+  /** Members only may connect to a private colony's nodes. */
   private: boolean;
-  /** The colony's entries and blocks are encrypted with its password. */
-  encrypted: boolean;
-  /** Addresses of the colony's nodes to dial on start, from the colony details. */
+  /** Addresses of the colony's nodes to dial on start, from the ticket. */
   bootstrap: string[];
 }
 
-/** A colony's secrets, kept only in colony.secret.json. */
-export interface ColonySecret {
-  networkKey?: string;
-  password?: string;
+/** An OrbitDB identity's fields that verifying it needs. */
+export interface MemberIdentityDoc {
+  id: string;
+  publicKey: string;
+  signatures: { id: string; publicKey: string };
+  type: string;
+}
+
+/** The member's X25519 key: the private key, and the public key as base64url of its 32 bytes. */
+export interface EncryptionKey {
+  privateKey: KeyObject;
+  publicKey: string;
 }
 
 export class DataDir {
@@ -73,6 +81,32 @@ export class DataDir {
     return path.join(this.path, 'libp2p.key');
   }
 
+  get admitKeyFile(): string {
+    return path.join(this.path, 'admit.key');
+  }
+
+  get encryptionKeyFile(): string {
+    return path.join(this.path, 'encryption.key');
+  }
+
+  /** The member's X25519 key, made on first use: PKCS8 DER as base64 text, readable only by the operator. */
+  loadOrCreateEncryptionKey(): EncryptionKey {
+    const file = this.encryptionKeyFile;
+    let privateKey: KeyObject;
+    if (fs.existsSync(file)) {
+      privateKey = createPrivateKey({
+        key: Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'base64'),
+        format: 'der',
+        type: 'pkcs8',
+      });
+    } else {
+      privateKey = generateKeyPairSync('x25519').privateKey;
+      writePrivateFile(file, (privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer).toString('base64') + '\n');
+    }
+    const jwk = privateKey.export({ format: 'jwk' });
+    return { privateKey, publicKey: jwk.x as string };
+  }
+
   /** The deliveries the judge runtime has judged, so that it judges each once, also across restarts. */
   get judgedFile(): string {
     return path.join(this.path, 'judged.txt');
@@ -95,6 +129,24 @@ export class DataDir {
     }
   }
 
+  /**
+   * Sign data with the member key's OrbitDB identity, as identities.sign() does, and return the
+   * identity a verifier needs. Like memberKey(), call it while OrbitDB doesn't hold the keystore.
+   */
+  async signAsMember(data: Uint8Array[]): Promise<{ identity: MemberIdentityDoc; signatures: string[] }> {
+    const keystore = await KeyStore({ path: path.join(this.orbitdbDir, 'keystore') });
+    try {
+      const identities = await Identities({ keystore });
+      const identity = await identities.createIdentity({ id: MEMBER_KEY_ID });
+      const signatures: string[] = [];
+      for (const d of data) signatures.push(await identities.sign(identity, d));
+      const { id, publicKey, signatures: s, type } = identity;
+      return { identity: { id, publicKey, signatures: { id: s.id, publicKey: s.publicKey }, type }, signatures };
+    } finally {
+      await keystore.close();
+    }
+  }
+
   /** The colony this data dir holds, or null. */
   colony(): ColonyFile | null {
     const file = path.join(this.path, COLONY_FILE);
@@ -105,22 +157,10 @@ export class DataDir {
       typeof c.name === 'string' &&
       isKey(c.founder) &&
       typeof c.private === 'boolean' &&
-      typeof c.encrypted === 'boolean' &&
       Array.isArray(c.bootstrap) &&
       c.bootstrap.every((a: unknown) => typeof a === 'string');
     if (!ok) throw new Error(`${file} does not describe a colony`);
     return c as ColonyFile;
-  }
-
-  /** The held colony's network key and password, where it has them. */
-  secret(): ColonySecret {
-    const file = path.join(this.path, SECRET_FILE);
-    if (!fs.existsSync(file)) return {};
-    const s = readJson(file);
-    const out: ColonySecret = {};
-    if (typeof s.networkKey === 'string') out.networkKey = s.networkKey;
-    if (typeof s.password === 'string') out.password = s.password;
-    return out;
   }
 
   /** Refuse unless this data dir holds no colony, or holds the colony at `address`. */
@@ -135,15 +175,10 @@ export class DataDir {
     }
   }
 
-  /** Record the colony this data dir holds, and its secrets. Refuses a second colony. */
-  save(colony: ColonyFile, secret: ColonySecret = {}): void {
+  /** Record the colony this data dir holds. Refuses a second colony. */
+  save(colony: ColonyFile): void {
     this.assertCanHold(colony.address);
-    const secretFile = path.join(this.path, SECRET_FILE);
-    const s: ColonySecret = {};
-    if (secret.networkKey) s.networkKey = secret.networkKey;
-    if (secret.password) s.password = secret.password;
-    if (Object.keys(s).length) writePrivateFile(secretFile, JSON.stringify(s, null, 2) + '\n');
-    else fs.rmSync(secretFile, { force: true });
+    fs.rmSync(path.join(this.path, OLD_SECRET_FILE), { force: true });
     writeFileAtomic(path.join(this.path, COLONY_FILE), JSON.stringify(colony, null, 2) + '\n');
   }
 }
@@ -159,14 +194,14 @@ function readJson(file: string): Record<string, any> {
 }
 
 // A crash while writing must not leave a half-written file, so write a copy and rename it.
-function writeFileAtomic(file: string, content: string, mode = 0o600) {
+function writeFileAtomic(file: string, content: string | Uint8Array, mode = 0o600) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, content, { mode });
   fs.renameSync(tmp, file);
 }
 
 /** Write a file readable only by the operator's account. */
-export function writePrivateFile(file: string, content: string) {
+export function writePrivateFile(file: string, content: string | Uint8Array) {
   writeFileAtomic(file, content, 0o600);
   restrictToOwner(file, 'file');
 }

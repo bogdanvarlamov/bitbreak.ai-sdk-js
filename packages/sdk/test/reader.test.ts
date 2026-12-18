@@ -17,7 +17,7 @@ import { K, TestColony, rulesCharter } from './colony.js';
 import { refused } from './peers.js';
 
 const [F, A, B] = K;
-const meta = { address: '/orbitdb/zdpuTest', name: 'test colony', private: true, encrypted: false };
+const meta = { address: '/orbitdb/zdpuTest', name: 'test colony', private: true };
 
 describe('the reader', () => {
   test("a task is claimable again once other members' leases lapse by the node's clock, after the grace", () => {
@@ -56,7 +56,7 @@ describe('the reader', () => {
     assert.equal(taskView(st.tasks.get(t)!, end + LEASE_GRACE_MS + 1).claims[0].live, false);
   });
 
-  test('what needs a member: addressed tasks, verdicts it owes, versions to sign, and its invitation', () => {
+  test('what needs a member: addressed tasks, verdicts it owes, versions to sign, and its admission', () => {
     const c = new TestColony();
     c.found([A], rulesCharter({ roles: { reviewer: [A] } }));
     const ask = c.post(F, 'ask', { to: A });
@@ -66,7 +66,8 @@ describe('the reader', () => {
     const own = c.post(F, 'own', { worker_type: 'writer', judge: 'role:reviewer' });
     c.deliver(A, c.claim(A, own));
     const playbook = c.propose(F, 'playbook', '# Playbook\n');
-    const invitation = c.invite(F, B, 'member');
+    const invitation = c.invite(F, { as: 'member' });
+    const admission = c.admit(F, invitation, B);
     const st = c.state();
 
     const a = needsView(st, A, 0);
@@ -84,7 +85,7 @@ describe('the reader', () => {
       a.signatures.map((v) => v.id),
       [playbook],
     );
-    assert.equal(a.invitation, null);
+    assert.equal(a.admission, null);
 
     const f = needsView(st, F, 0);
     assert.deepEqual(f.tasks, []);
@@ -95,7 +96,7 @@ describe('the reader', () => {
     );
 
     const b = needsView(st, B, 0);
-    assert.equal(b.invitation?.hash, invitation);
+    assert.deepEqual(b.admission, { hash: admission, invitation, by: F, as: 'member', role: null });
     assert.deepEqual([b.tasks, b.verdicts, b.signatures], [[], [], []]);
   });
 
@@ -107,7 +108,7 @@ describe('the reader', () => {
     const delivery = c.deliver(A, claim);
     const ask = c.post(F, 'ask', { to: A });
     const note = c.record(A, 'rec:test/note', { text: 'hi' }, { about: job });
-    const invited = c.invite(F, B, 'member');
+    const invited = c.admit(F, c.invite(F, { as: 'member' }), B);
     const st = c.state();
     const hashes = (f: EntryFilter | NamedFilter, me = F) => entriesView(st, toFilter(f), me, 0).map((e) => e.hash);
 
@@ -119,13 +120,13 @@ describe('the reader', () => {
     assert.deepEqual(hashes({ ref: job }), [claim, note]);
     const laws = entriesView(st, toFilter('laws'), F, 0);
     assert.equal(laws[0].hash, genesis);
-    assert.ok(laws.every((e) => /^(genesis|doc\.|member\.)/.test(e.kind)));
+    assert.ok(laws.every((e) => /^(genesis|doc\.|member\.|key\.)/.test(e.kind)));
     const work = hashes('work');
     assert.deepEqual(work, [job, claim, delivery, ask, note]);
-    // The Needs You filters select what needs the member now: A joined with its invitation already.
+    // The Needs You filters select what needs the member now: A joined with its admission already.
     assert.deepEqual(hashes('addressed-to-me', A), [ask]);
-    assert.deepEqual(hashes('addressed-to-me', B), [invited], 'an invited key is given its invitation');
-    assert.deepEqual(hashes({ named: 'addressed-to-me', kind: 'member.invite' }, A), []);
+    assert.deepEqual(hashes('addressed-to-me', B), [invited], 'an admitted key is given its admission');
+    assert.deepEqual(hashes({ named: 'addressed-to-me', kind: 'member.admit' }, A), []);
     assert.deepEqual(hashes('verdicts-i-owe', F), [delivery]);
     assert.deepEqual(hashes('verdicts-i-owe', A), []);
     assert.throws(() => toFilter('everything' as NamedFilter), refused('bad_request', 'invalid-filter'));

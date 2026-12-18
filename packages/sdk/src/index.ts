@@ -1,5 +1,5 @@
-// @bitbreak/sdk 0.3: colonies that live in one log, members that are keys, and a replay every node
-// runs that ignores entries their signers weren't allowed to write.
+// @bitbreak/sdk 0.4: colonies that live in one log, members that are keys admitted with invitation
+// tickets, and a replay every node runs that ignores entries their signers weren't allowed to write.
 export { SDK_VERSION, PROTOCOL, versionLine } from './version.js';
 export { BitbreakError } from './errors.js';
 export type { BitbreakErrorCode, BitbreakErrorOptions } from './errors.js';
@@ -7,6 +7,7 @@ export { ontologyText, ontologyHash, ONTOLOGY_SHA256, ONTOLOGY_SOURCE } from './
 export { createNode, BitbreakNode } from './node.js';
 export type {
   FoundOptions,
+  InviteOptions,
   JudgeOptions,
   NodeStatus,
   OntologyView,
@@ -21,6 +22,7 @@ export type {
 export { NAMED_FILTERS } from './reader.js';
 export type { FollowItem, FollowOptions } from './follow.js';
 export type {
+  AdmissionView,
   ClaimView,
   DeliveryView,
   EntryFilter,
@@ -33,14 +35,17 @@ export type {
   TaskView,
   VerdictView,
 } from './reader.js';
-export { formatColonyDetails, parseColonyDetails } from './details.js';
-export type { ColonyDetails } from './details.js';
+export { formatTicket, parseTicket } from './ticket.js';
+export type { Admitter, Ticket } from './ticket.js';
+export { ADMIT_PROTOCOL } from './admission.js';
+export type { AdmissionAnswer, AdmissionRequest, AdmissionRequestView } from './admission.js';
 export type { ColonyView, DocumentView, VersionView } from './reader.js';
 export type { NetworkOptions, NodeOptions } from './options.js';
 export * from './entries.js';
 export * from './rules.js';
 export * from './checks.js';
 export * from './replay.js';
+export { allowedPeers } from './membership.js';
 export { fetchArtifact } from './results.js';
 export type {
   AcceptedResult,
@@ -78,9 +83,3 @@ export type { OpenAIChatOptions } from './handlers/openai.js';
 /** Built-in handlers. */
 export const handlers = { openaiChat, command, http, mock };
 export { openaiChat, command, http, mock };
-
-/** 32 random bytes as 64 hex characters: a private colony's network key. */
-export async function generateNetworkKey(): Promise<string> {
-  const { randomBytes } = await import('node:crypto');
-  return randomBytes(32).toString('hex');
-}

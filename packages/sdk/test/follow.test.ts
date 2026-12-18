@@ -214,11 +214,11 @@ describe('the follow feed', () => {
       collect(follow(log, B, { cursor, filter: 'addressed-to-me', wait: false }, () => 0));
     assert.deepEqual(await addressed(), [], 'B is not a member yet');
 
-    const invitation = c.invite(F, B, 'member');
+    const admission = c.admit(F, c.invite(F, { as: 'member' }), B);
     log.update();
     const feed = follow(log, B, { filter: 'addressed-to-me' }, () => 0);
-    assert.equal((await feed.next()).value?.entry.hash, invitation, 'first its invitation');
-    c.join(B, invitation, c.charter()!);
+    assert.equal((await feed.next()).value?.entry.hash, admission, 'first its admission');
+    c.join(B, admission, c.charter()!);
     log.update();
     const item = (await feed.next()).value!;
     assert.equal(item.entry.hash, task, 'then the task, once B holds the role as a member');

@@ -1,5 +1,5 @@
 // Two-node integration tests of the judge runtime: acceptance functions giving verdicts on their
-// own, on a loopback private network. The colony stays founding, where founding members post,
+// own, on a loopback, in a private colony. The colony stays founding, where founding members post,
 // work on and judge tasks.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { BitbreakNode, FollowItem, Hash } from '../src/index.js';
-import { replayed, startNode, stateOf, stopNodes, twoFounders, until } from './peers.js';
+import { bringIn, replayed, startNode, stateOf, stopNodes, twoFounders, until } from './peers.js';
 
 const T = { timeout: 180000 };
 const deny = async () => true;
@@ -18,6 +18,8 @@ const DENY_ALL = {
   denyOutboundConnection: deny,
 };
 const libp2pOf = (n: BitbreakNode) => (n as any).held.peer.ipfs.libp2p;
+/** The membership gate's checks a cut-off node had, to put back on reconnect. */
+const saved = new Map<BitbreakNode, Record<string, unknown>>();
 
 /**
  * Cut a node off from the others: close its connections and refuse every new one, either way, until
@@ -26,14 +28,16 @@ const libp2pOf = (n: BitbreakNode) => (n as any).held.peer.ipfs.libp2p;
  */
 async function cutOff(n: BitbreakNode) {
   const libp2p = libp2pOf(n);
+  saved.set(n, { ...libp2p.components.connectionGater });
   Object.assign(libp2p.components.connectionGater, DENY_ALL);
   await Promise.all(libp2p.getPeers().map((p: unknown) => libp2p.hangUp(p)));
 }
 
-/** Let a cut-off node connect again. It redials the addresses in its colony details on its own. */
+/** Let a cut-off node connect again, through its own gate. It redials the addresses in its ticket on its own. */
 function reconnect(n: BitbreakNode) {
   const gater = libp2pOf(n).components.connectionGater;
   for (const k of Object.keys(DENY_ALL)) delete gater[k];
+  Object.assign(gater, saved.get(n));
 }
 
 async function collect(feed: AsyncGenerator<FollowItem>): Promise<FollowItem[]> {
@@ -50,10 +54,8 @@ describe('late entries across nodes', { concurrency: false }, () => {
   before(async () => {
     ({ a, b } = await twoFounders('late'));
     n = await startNode('late-n');
-    const { details } = await a.invite(n.key);
-    await n.open(details);
-    await until(async () => (await n.needs()).invitation, 30000, 'N to see its invitation');
-    const join = await n.join();
+    await bringIn(a, n);
+    const join = stateOf(n).members.get(n.key)!.joinedAt!;
     await until(() => replayed(a, join) && replayed(b, join), 30000, 'every node to replay N joining');
   });
   after(() => stopNodes(a, b, n));

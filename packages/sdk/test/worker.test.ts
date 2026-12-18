@@ -1,5 +1,5 @@
 // Integration tests of the worker runtime: nodes serving worker types with handlers, on a loopback
-// private network. The colonies stay founding, where founding members post and work on tasks.
+// private colony. The colonies stay founding, where founding members post and work on tasks.
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { BitbreakNode, Handler, Hash, Task } from '../src/index.js';
@@ -231,7 +231,7 @@ describe('worker runtime trust', { concurrency: false }, () => {
     a = await startNode('trust-a');
     b = await startNode('trust-b', tmpDir('trust-b'), { trust: { members: [a.key] } });
     await a.found({ name: 'trust', private: true });
-    await b.open((await a.invite(b.key)).details);
+    await b.open((await a.invite({ approval: 'auto' })).ticket);
     await b.join();
     await until(async () => (await a.colony()).foundingMembers.includes(b.key), 30000, 'A to see B join');
   });

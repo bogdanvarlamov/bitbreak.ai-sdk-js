@@ -29,7 +29,6 @@ const colony = (o: Partial<ColonyFile> = {}): ColonyFile => ({
   name: 'first',
   founder: K[0],
   private: true,
-  encrypted: true,
   bootstrap: [],
   ...o,
 });
@@ -46,28 +45,31 @@ describe('data dir', () => {
     assert.notEqual(await DataDir.open(tmpDir('dd-other')).memberKey(), key, 'each data dir has its own key');
   });
 
-  test("the member key and the colony's secrets are readable only by the operator's account", async () => {
+  test("the node's keys are readable only by the operator's account, and the encryption key is kept", async () => {
     const dd = DataDir.open(tmpDir('dd-private'));
     await dd.memberKey();
-    dd.save(colony(), { networkKey: 'ab'.repeat(32), password: 'hunter2' });
-    const secretFile = path.join(dd.path, 'colony.secret.json');
+    const enc = dd.loadOrCreateEncryptionKey();
+    assert.match(enc.publicKey, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(DataDir.open(dd.path).loadOrCreateEncryptionKey().publicKey, enc.publicKey, 'reused after a restart');
     assertOwnerOnly(dd.path, 'the data dir');
-    assertOwnerOnly(secretFile, 'colony.secret.json');
+    assertOwnerOnly(dd.encryptionKeyFile, 'encryption.key');
     // Windows lets every account traverse directories, so the keystore must carry the owner-only ACL itself.
     if (process.platform === 'win32') assertOwnerOnly(path.join(dd.orbitdbDir, 'keystore'), 'the keystore');
-    assert.deepEqual(dd.secret(), { networkKey: 'ab'.repeat(32), password: 'hunter2' });
-    const pub = fs.readFileSync(path.join(dd.path, 'colony.json'), 'utf8');
-    assert.doesNotMatch(pub, /hunter2|abab/, 'colony.json holds no secret');
+    const signed = await dd.signAsMember([new TextEncoder().encode('hello')]);
+    assert.equal(signed.identity.id, await dd.memberKey());
+    assert.equal(signed.signatures.length, 1);
   });
 
   test('a data dir holds one colony, and names it when asked to hold another', () => {
     const dd = DataDir.open(tmpDir('dd-one'));
     assert.equal(dd.colony(), null);
     dd.assertCanHold(null);
-    dd.save(colony({ private: false, encrypted: false }));
-    assert.deepEqual(DataDir.open(dd.path).colony(), colony({ private: false, encrypted: false }));
-    assert.deepEqual(dd.secret(), {}, 'a public colony without a password has no secrets');
-    dd.save(colony({ private: false, encrypted: false, bootstrap: ['/ip4/127.0.0.1/tcp/4001'] }));
+    // A 0.3 data dir's secret file goes when the colony is saved.
+    fs.writeFileSync(path.join(dd.path, 'colony.secret.json'), '{"password":"old"}');
+    dd.save(colony({ private: false }));
+    assert.equal(fs.existsSync(path.join(dd.path, 'colony.secret.json')), false);
+    assert.deepEqual(DataDir.open(dd.path).colony(), colony({ private: false }));
+    dd.save(colony({ private: false, bootstrap: ['/ip4/127.0.0.1/tcp/4001'] }));
     dd.assertCanHold('/orbitdb/zdpuFirst');
     assert.throws(() => dd.save(colony({ address: '/orbitdb/zdpuSecond', name: 'second' })), isMismatch('first'));
     assert.throws(() => dd.assertCanHold(null), isMismatch('first'), 'founding another colony');

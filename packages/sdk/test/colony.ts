@@ -1,5 +1,7 @@
 // Synthetic colony logs for Replay tests: entries are built in log order, with made-up hashes and
-// keys, and signed by whichever key a test names. Nothing here checks rules; Replay does.
+// keys, and signed by whichever key a test names. Each entry links to the one before it and carries
+// an honest clock unless a test forges one. Nothing here checks rules; Replay does.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +19,24 @@ import {
 
 export const key = (i: number): Key => `02${i.toString(16).padStart(64, '0')}`;
 export const K = [key(1), key(2), key(3), key(4), key(5)];
+
+const b64u = (text: string) => createHash('sha256').update(text).digest('base64url');
+/** A made-up main peer id for a key's node. */
+export const peerOf = (k: Key) => `12D3KooWtest${k.slice(-12)}`;
+/** A made-up X25519 public key for a key. */
+export const encOf = (k: Key) => b64u(`enc ${k}`);
+
+/** What Replay reads beside the payload, for a forged entry. */
+export type Forged = Partial<Pick<RawEntry, 'next' | 'clock' | 'identityKey'>>;
+
+export interface InviteOptions {
+  as?: 'founding' | 'member';
+  role?: string;
+  uses?: number;
+  expires?: number;
+  approval?: 'auto' | 'manual';
+  until?: number;
+}
 
 export function tmpDir(name: string) {
   const dir = path.join(
@@ -53,9 +73,19 @@ export class TestColony {
     refs: Record<string, Hash | Hash[]> = {},
     body: Record<string, unknown> = {},
     extra: Record<string, unknown> = {},
+    forged: Forged = {},
   ): Hash {
+    const prev = this.entries.at(-1)?.hash;
     const hash = `hash${String(++this.n).padStart(6, '0')}`;
-    this.entries.push({ hash, signer, payload: { v: 1, kind, refs, body, ts: this.n * 1000, ...extra } });
+    this.entries.push({
+      hash,
+      signer,
+      payload: { v: 1, kind, refs, body, ts: this.n * 1000, ...extra },
+      next: prev ? [prev] : [],
+      clock: { id: signer, time: this.n },
+      identityKey: signer,
+      ...forged,
+    });
     return hash;
   }
 
@@ -68,24 +98,58 @@ export class TestColony {
     return this.state().charter;
   }
 
-  genesis(signer: Key = this.founder) {
+  genesis(signer: Key = this.founder, isPrivate = true, peer = peerOf(signer), enc = encOf(signer)) {
     return this.add(
       signer,
       'genesis',
       {},
-      { name: 'test colony', protocol: PROTOCOL, ontology: ONTOLOGY_SHA256, founder: signer },
+      {
+        name: 'test colony',
+        protocol: PROTOCOL,
+        ontology: ONTOLOGY_SHA256,
+        founder: signer,
+        private: isPrivate,
+        peer,
+        enc,
+      },
     );
   }
-  invite(by: Key, target: Key, as: 'founding' | 'member' = 'founding') {
-    return this.add(by, 'member.invite', {}, { key: target, as });
+  /** An invitation with a made-up ticket key: founding, one use, a day, manual approval unless told otherwise. */
+  invite(by: Key, o: InviteOptions = {}) {
+    const body: Record<string, unknown> = {
+      as: o.as ?? 'founding',
+      ticket: b64u(`ticket ${this.n}`),
+      uses: o.uses ?? 1,
+      expires: o.expires ?? 86_400_000,
+      approval: o.approval ?? 'manual',
+    };
+    if (o.role !== undefined) body.role = o.role;
+    if (o.until !== undefined) body.until = o.until;
+    return this.add(by, 'member.invite', {}, body);
   }
-  join(signer: Key, invitation: Hash, charter?: Hash) {
-    return this.add(signer, 'member.join', charter ? { invitation, charter } : { invitation }, {
+  uninvite(by: Key, invitation: Hash) {
+    return this.add(by, 'member.uninvite', { invitation });
+  }
+  admit(by: Key, invitation: Hash, target: Key, peer = peerOf(target)) {
+    return this.add(by, 'member.admit', { invitation }, { key: target, peer, enc: encOf(target) });
+  }
+  join(signer: Key, admission: Hash, charter?: Hash) {
+    return this.add(signer, 'member.join', charter ? { admission, charter } : { admission }, {
       name: `member ${signer.slice(-2)}`,
     });
   }
+  /** Invite, admit and join: y brings 	arget in, as a founding member unless told otherwise. */
+  member(by: Key, target: Key, as: 'founding' | 'member' = 'founding', charter?: Hash, o: InviteOptions = {}) {
+    const invitation = this.invite(by, { ...o, as });
+    const admission = this.admit(by, invitation, target);
+    const join = this.join(target, admission, charter);
+    return { invitation, admission, join };
+  }
   leave(signer: Key) {
     return this.add(signer, 'member.leave');
+  }
+  remove(by: Key, target: Key, reason?: string, forged: Forged = {}) {
+    return this.add(by, 'member.remove', {}, reason ? { key: target, reason } : { key: target }, {}, forged);
   }
   propose(by: Key, doc: string, text: string, replaces?: Hash, reason?: string) {
     const h = this.add(by, 'doc.propose', replaces ? { replaces } : {}, {
@@ -155,10 +219,10 @@ export class TestColony {
     return this.add(by, kind, refs, body);
   }
 
-  /** Genesis, then the founder invites `others` as founding members, they join, and all sign `charterText`. */
+  /** Genesis, then the founder brings `others` in as founding members, and all sign `charterText`. */
   found(others: Key[] = [K[1]], charterText = '# Charter\n\nPurpose: tests.\n') {
     const g = this.genesis();
-    for (const k of others) this.join(k, this.invite(this.founder, k, 'founding'));
+    for (const k of others) this.member(this.founder, k);
     const charter = this.propose(this.founder, 'charter', charterText);
     for (const k of [this.founder, ...others]) this.sign(k, charter);
     return { genesis: g, charter };

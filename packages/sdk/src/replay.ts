@@ -1,7 +1,9 @@
 // Replay: computes a colony's state from its log. Every node folds the same entries in the log's
 // order through the guards below, and applies an entry only if its signer was allowed to write it.
 // An entry that breaks a rule changes nothing and is listed as invalid. Replay is a pure function of
-// the entries, their signers and their references: no clock, no node settings and no network.
+// the entries, their signers, their references and their OrbitDB links and logical clocks: no
+// wall clock, no node settings and no network. Membership moves from an invitation to an admission
+// by the inviter, then a join by the admitted key, and ends with a leave or a removal.
 import type { Check, ChecksSpec } from './checks.js';
 import {
   PLAN_CLOSED,
@@ -46,26 +48,74 @@ export interface GenesisInfo {
   founder: Key;
   protocol: string;
   ontology: string;
+  /** Members only may connect to a private colony's nodes. */
+  private: boolean;
+  /** The founder's main libp2p peer id. */
+  peer: string;
+  /** The founder's X25519 public key, base64url. */
+  enc: string;
   ts: number;
 }
+
+/** admitted: an inviter admitted the key and it hasn't joined; member: it joined (the founder at the genesis). */
+export type MemberStateName = 'admitted' | 'member' | 'left' | 'removed';
 
 export interface MemberInfo {
   key: Key;
   name: string | null;
   founding: boolean;
-  /** The genesis for the founder, else the join. */
-  joinedAt: Hash;
+  state: MemberStateName;
+  /** The genesis for the founder, else its member.admit. */
+  admittedAt: Hash;
+  /** The genesis for the founder, else its join; null until it joins. */
+  joinedAt: Hash | null;
+  /** Who admitted it: null for the founder. */
+  inviter: Key | null;
   invitation: Hash | null;
+  /** The role its invitation grants. */
+  role: string | null;
+  /** When its membership ends, in milliseconds since the epoch, by the clocks of the nodes that enforce it. */
+  until: number | null;
+  /** The libp2p peer id of its node's main host. */
+  peer: string;
+  /** Its X25519 public key, base64url. */
+  enc: string;
   leftAt: Hash | null;
+  removedAt: Hash | null;
+  removedBy: Key | null;
+  /** state is `member`. */
   active: boolean;
 }
 
 export interface InvitationInfo {
   hash: Hash;
   by: Key;
-  key: Key;
   as: 'founding' | 'member';
-  used: Hash | null;
+  role: string | null;
+  /** The ticket's Ed25519 public key, base64url. */
+  ticket: string;
+  uses: number;
+  /** Tickets are redeemed only before this time, by the inviter's clock. */
+  expires: number;
+  approval: 'auto' | 'manual';
+  until: number | null;
+  /** The member.admit entries written under it. */
+  admissions: Hash[];
+  /** The member.uninvite that revoked it. */
+  revoked: Hash | null;
+  ts: number;
+}
+
+/** A member.admit: the key an inviter admitted under one of its invitations. */
+export interface AdmissionInfo {
+  hash: Hash;
+  invitation: Hash;
+  by: Key;
+  key: Key;
+  peer: string;
+  enc: string;
+  /** The join that used it. */
+  joined: Hash | null;
   ts: number;
 }
 
@@ -196,8 +246,12 @@ export interface ColonyState {
   genesis: GenesisInfo | null;
   colony: ColonyStateName | null;
   closure: { version: Hash; reason: 'done' | 'dissolved' | null } | null;
+  /** Every key admitted at some point: admitted, members, and those that left or were removed. */
   members: Map<Key, MemberInfo>;
   invitations: Map<Hash, InvitationInfo>;
+  admissions: Map<Hash, AdmissionInfo>;
+  /** Every peer id the genesis or an admission bound, to its key. A peer id is bound once. */
+  peers: Map<string, Key>;
   documents: Map<string, DocumentInfo>;
   versions: Map<Hash, VersionInfo>;
   /** The charter version in force. */
@@ -227,6 +281,8 @@ export function emptyState(founder: Key): ColonyState {
     closure: null,
     members: new Map(),
     invitations: new Map(),
+    admissions: new Map(),
+    peers: new Map(),
     documents: new Map(),
     versions: new Map(),
     charter: null,
@@ -243,16 +299,95 @@ export function emptyState(founder: Key): ColonyState {
   };
 }
 
-/** Replay a log, in the log's order, for the colony whose log was created for `founder`. */
+/**
+ * Replay a log, in the log's order, for the colony whose log was created for `founder`.
+ *
+ * A removal counts by causal past, not by log position: a removed member's entries count only when
+ * the removal's writer had seen them (they are in its `next` ancestry). Its other entries are invalid
+ * (`removed`) wherever they sort, because a writer can make an entry sort before one it had seen.
+ * Which removals are valid can depend on which entries are dropped, so the fold runs again with the
+ * dropped entries until they stop changing, at most once more per removal in the log.
+ */
 export function replay(founder: Key, entries: Iterable<RawEntry>): ColonyState {
+  const list = [...entries];
+  const times = new Map<Hash, number>();
+  const next = new Map<Hash, Hash[]>();
+  for (const e of list) {
+    if (e.clock) times.set(e.hash, e.clock.time);
+    next.set(e.hash, e.next ?? []);
+  }
+  const removals = list.filter((e) => kindOf(e.payload) === 'member.remove').length;
+  let dropped = new Set<Hash>();
+  for (let folds = 1; ; folds++) {
+    const st = fold(founder, list, times, dropped);
+    const after = droppedByRemovals(st, list, next);
+    if (sameSet(after, dropped) || folds > removals) return st;
+    dropped = after;
+  }
+}
+
+function fold(founder: Key, list: RawEntry[], times: Map<Hash, number>, dropped: Set<Hash>): ColonyState {
   const st = emptyState(founder);
-  for (const e of entries) step(st, e);
+  for (const e of list) {
+    if (dropped.has(e.hash)) {
+      st.invalid.push({
+        hash: e.hash,
+        signer: e.signer,
+        kind: kindOf(e.payload),
+        code: 'not_allowed',
+        rule: 'removed',
+      });
+      continue;
+    }
+    step(st, e, times);
+  }
   finish(st);
   return st;
 }
 
-/** Apply one entry, or record it as invalid. Call finish() after the last one. */
-export function step(st: ColonyState, raw: RawEntry): void {
+/** The entries of removed members that their removals' writers hadn't seen. */
+function droppedByRemovals(st: ColonyState, list: RawEntry[], next: Map<Hash, Hash[]>): Set<Hash> {
+  const out = new Set<Hash>();
+  for (const e of st.entries) {
+    if (e.env.kind !== 'member.remove') continue;
+    const target = e.env.body.key as Key;
+    const seen = ancestors(next, next.get(e.hash) ?? []);
+    for (const x of list) if (x.signer === target && x.hash !== e.hash && !seen.has(x.hash)) out.add(x.hash);
+  }
+  return out;
+}
+
+/** The entries `from` reach through `next` links, `from` included. */
+function ancestors(next: Map<Hash, Hash[]>, from: Hash[]): Set<Hash> {
+  const seen = new Set<Hash>();
+  const stack = [...from];
+  while (stack.length) {
+    const h = stack.pop()!;
+    if (seen.has(h)) continue;
+    seen.add(h);
+    for (const n of next.get(h) ?? []) if (!seen.has(n)) stack.push(n);
+  }
+  return seen;
+}
+
+const sameSet = <T>(a: Set<T>, b: Set<T>) => a.size === b.size && [...a].every((x) => b.has(x));
+
+/**
+ * Apply one entry, or record it as invalid. Call finish() after the last one. `times` holds the
+ * clock time of every entry of the log, for the clock rule; entries without a clock skip the rule.
+ */
+export function step(st: ColonyState, raw: RawEntry, times: ReadonlyMap<Hash, number> = new Map()): void {
+  const clockRule = checkClock(raw, times);
+  if (clockRule) {
+    st.invalid.push({
+      hash: raw.hash,
+      signer: raw.signer,
+      kind: kindOf(raw.payload),
+      code: 'bad_request',
+      rule: clockRule,
+    });
+    return;
+  }
   const decoded = decodeEntry(raw.payload);
   if (!decoded.ok) {
     st.invalid.push({
@@ -281,6 +416,22 @@ function kindOf(payload: unknown): string | null {
   return typeof k === 'string' ? k : null;
 }
 
+/**
+ * The clock rule. OrbitDB orders entries by their clocks and checks neither the clock id nor that
+ * an entry's time is past what it had seen, so a writer could make an entry sort before entries it
+ * had seen. An honest writer's clock id is its identity's public key, and its time is greater than
+ * the time of every entry in its `next`; with both checked, log order follows causality.
+ */
+function checkClock(raw: RawEntry, times: ReadonlyMap<Hash, number>): string | null {
+  if (!raw.clock) return null;
+  if (raw.clock.id !== raw.identityKey) return 'clock-id';
+  for (const h of raw.next ?? []) {
+    const t = times.get(h);
+    if (t !== undefined && !(raw.clock.time > t)) return 'clock-time';
+  }
+  return null;
+}
+
 const fail = (code: ErrorCode, rule: string, message?: string): Violation => ({ code, rule, message });
 const notAllowed = (rule: string, message?: string) => fail('not_allowed', rule, message);
 const wrongState = (rule: string, message?: string) => fail('wrong_state', rule, message);
@@ -296,11 +447,22 @@ function activeMembers(st: ColonyState): Key[] {
   return [...st.members.values()].filter((m) => m.active).map((m) => m.key);
 }
 
+/**
+ * A role's holders that are active members: the keys `rules` list for it, and the members admitted
+ * under an invitation that grants it. Undefined when `rules` don't define the role.
+ */
+export function roleMembers(st: ColonyState, rules: Rules, role: string): Key[] | undefined {
+  const listed = roleHolders(rules, role);
+  if (listed === undefined) return undefined;
+  const granted = [...st.members.values()].filter((m) => m.role === role).map((m) => m.key);
+  return [...new Set([...listed, ...granted])].filter((k) => isActiveMember(st, k));
+}
+
 /** The active members a set names. */
 export function resolveSet(st: ColonyState, set: MemberSet, rules: Rules): Key[] {
   if (set === 'members') return activeMembers(st);
   if (set === 'founders') return [...st.members.values()].filter((m) => m.active && m.founding).map((m) => m.key);
-  if ('role' in set) return (roleHolders(rules, set.role) ?? []).filter((k) => isActiveMember(st, k));
+  if ('role' in set) return roleMembers(st, rules, set.role) ?? [];
   return set.keys.filter((k) => isActiveMember(st, k));
 }
 
@@ -312,7 +474,7 @@ export function rulesUnder(st: ColonyState, under: Hash | null): Rules {
 
 /** Whether `key` is `addressee`: the key itself, or a holder of the role under `rules`. */
 export function matchesAddressee(st: ColonyState, key: Key, addressee: string, rules: Rules): boolean {
-  if (isRole(addressee)) return (roleHolders(rules, addressee.slice(5)) ?? []).includes(key) && isActiveMember(st, key);
+  if (isRole(addressee)) return (roleMembers(st, rules, addressee.slice(5)) ?? []).includes(key);
   return addressee === key;
 }
 
@@ -418,7 +580,7 @@ export const planKey = (poster: Key, name: string) => `${poster}\n${name}`;
 function checkAddressee(st: ColonyState, a: string | undefined, what: string): Violation | null {
   if (a === undefined) return null;
   if (isRole(a)) {
-    if (!roleHolders(st.rules, a.slice(5)))
+    if (!roleMembers(st, st.rules, a.slice(5)))
       return badRef('unknown-role', `${what} names a role the charter doesn't define`);
     return null;
   }
@@ -473,11 +635,39 @@ export function check(st: ColonyState, signer: Key, env: Envelope): Violation | 
         return wrongState('founding-closed', 'founding membership closed when the charter came into force');
       if (!founding && !resolveSet(st, st.rules.invite, st.rules).includes(signer))
         return notAllowed('not-allowed', "the charter doesn't let this member invite");
-      if (isActiveMember(st, b.key)) return wrongState('already-member', 'the key is already a member');
+      if (b.role !== undefined && !roleHolders(st.rules, b.role))
+        return badRef('unknown-role', "the invitation names a role the charter doesn't define");
+      return null;
+    }
+    case 'member.uninvite': {
+      const inv = st.invitations.get(env.refs.invitation as Hash)!;
+      if (inv.by !== signer) return notAllowed('not-inviter', "only the invitation's author can revoke it");
+      if (inv.revoked) return wrongState('invitation-revoked', 'the invitation is already revoked');
+      return null;
+    }
+    case 'member.admit': {
+      const inv = st.invitations.get(env.refs.invitation as Hash)!;
+      if (inv.by !== signer) return notAllowed('not-inviter', "only the invitation's author admits under it");
+      if (inv.revoked) return wrongState('invitation-revoked', 'the invitation is revoked');
+      if (inv.admissions.length >= inv.uses) return wrongState('invitation-used', 'the invitation has no uses left');
+      const m = st.members.get(b.key);
+      if (m?.state === 'removed') return notAllowed('removed-key', 'the key was removed from the colony');
+      if (m?.state === 'admitted' || m?.state === 'member')
+        return wrongState('already-member', 'the key is already admitted or a member');
+      if (st.peers.has(b.peer)) return wrongState('peer-taken', 'the peer id is already bound to a key');
       return null;
     }
     case 'member.leave':
       return null;
+    case 'member.remove': {
+      if (b.key === signer) return wrongState('use-leave', 'a member leaves with member.leave');
+      const m = st.members.get(b.key);
+      if (m?.state !== 'admitted' && m?.state !== 'member')
+        return badRef('unknown-member', 'the key is not admitted or a member');
+      if (m.inviter !== signer && !resolveSet(st, st.rules.remove, st.rules).includes(signer))
+        return notAllowed('not-allowed', "the charter doesn't let this member remove others");
+      return null;
+    }
     case 'doc.propose': {
       if (founding && b.doc !== 'charter' && b.doc !== 'closure')
         return wrongState('founding-only', 'during founding, only a charter or a closure can be proposed');
@@ -592,11 +782,11 @@ export function check(st: ColonyState, signer: Key, env: Envelope): Violation | 
 }
 
 function checkJoin(st: ColonyState, signer: Key, env: Envelope): Violation | null {
-  const inv = st.invitations.get(env.refs.invitation as Hash);
-  if (!inv) return badRef('invalid-reference', 'unknown invitation');
-  if (inv.key !== signer) return notAllowed('not-invited', 'the invitation is for another key');
-  if (inv.used) return wrongState('invitation-used', 'the invitation has been used');
-  if (isActiveMember(st, signer)) return wrongState('already-member', 'the key is already a member');
+  const adm = st.admissions.get(env.refs.admission as Hash)!;
+  if (adm.key !== signer) return notAllowed('not-admitted', 'the admission is for another key');
+  if (adm.joined) return wrongState('admission-used', 'the admission has been used');
+  if (st.members.get(signer)?.state === 'removed') return notAllowed('removed', 'the key was removed from the colony');
+  const inv = st.invitations.get(adm.invitation)!;
   if (st.colony === 'founding') {
     if (env.refs.charter !== undefined) return badRef('invalid-reference', 'there is no charter in force to accept');
     return null;
@@ -610,48 +800,130 @@ function checkJoin(st: ColonyState, signer: Key, env: Envelope): Violation | nul
 
 // ---- transitions -------------------------------------------------------------------------------------
 
+/** After a member leaves or is removed: a founding colony with no founders left is abandoned; else decide what its signers can now decide. */
+function endMembership(st: ColonyState, at: Hash) {
+  if (st.colony === 'founding' && resolveSet(st, 'founders', st.rules).length === 0) {
+    st.colony = 'abandoned';
+    return;
+  }
+  settle(st, at);
+}
+
 function apply(st: ColonyState, signer: Key, env: Envelope, hash: Hash): void {
   const b = env.body;
   switch (env.kind) {
     case 'genesis':
-      st.genesis = { hash, name: b.name, founder: b.founder, protocol: b.protocol, ontology: b.ontology, ts: env.ts };
+      st.genesis = {
+        hash,
+        name: b.name,
+        founder: b.founder,
+        protocol: b.protocol,
+        ontology: b.ontology,
+        private: b.private,
+        peer: b.peer,
+        enc: b.enc,
+        ts: env.ts,
+      };
       st.colony = 'founding';
       st.members.set(signer, {
         key: signer,
         name: null,
         founding: true,
+        state: 'member',
+        admittedAt: hash,
         joinedAt: hash,
+        inviter: null,
         invitation: null,
+        role: null,
+        until: null,
+        peer: b.peer,
+        enc: b.enc,
         leftAt: null,
+        removedAt: null,
+        removedBy: null,
         active: true,
       });
+      st.peers.set(b.peer, signer);
       return;
     case 'member.invite':
-      st.invitations.set(hash, { hash, by: signer, key: b.key, as: b.as, used: null, ts: env.ts });
-      return;
-    case 'member.join': {
-      const inv = st.invitations.get(env.refs.invitation as Hash)!;
-      inv.used = hash;
-      st.members.set(signer, {
-        key: signer,
-        name: b.name ?? null,
-        founding: st.colony === 'founding',
-        joinedAt: hash,
-        invitation: inv.hash,
-        leftAt: null,
-        active: true,
+      st.invitations.set(hash, {
+        hash,
+        by: signer,
+        as: b.as,
+        role: b.role ?? null,
+        ticket: b.ticket,
+        uses: b.uses,
+        expires: b.expires,
+        approval: b.approval,
+        until: b.until ?? null,
+        admissions: [],
+        revoked: null,
+        ts: env.ts,
       });
+      return;
+    case 'member.uninvite':
+      st.invitations.get(env.refs.invitation as Hash)!.revoked = hash;
+      return;
+    case 'member.admit': {
+      const inv = st.invitations.get(env.refs.invitation as Hash)!;
+      inv.admissions.push(hash);
+      st.admissions.set(hash, {
+        hash,
+        invitation: inv.hash,
+        by: signer,
+        key: b.key,
+        peer: b.peer,
+        enc: b.enc,
+        joined: null,
+        ts: env.ts,
+      });
+      st.peers.set(b.peer, b.key);
+      st.members.set(b.key, {
+        key: b.key,
+        name: null,
+        founding: false,
+        state: 'admitted',
+        admittedAt: hash,
+        joinedAt: null,
+        inviter: signer,
+        invitation: inv.hash,
+        role: inv.role,
+        until: inv.until,
+        peer: b.peer,
+        enc: b.enc,
+        leftAt: null,
+        removedAt: null,
+        removedBy: null,
+        active: false,
+      });
+      return;
+    }
+    case 'member.join': {
+      const adm = st.admissions.get(env.refs.admission as Hash)!;
+      adm.joined = hash;
+      const m = st.members.get(signer)!;
+      m.name = b.name ?? null;
+      m.founding = st.colony === 'founding';
+      m.state = 'member';
+      m.joinedAt = hash;
+      m.active = true;
       return;
     }
     case 'member.leave': {
       const m = st.members.get(signer)!;
+      m.state = 'left';
       m.active = false;
       m.leftAt = hash;
-      if (st.colony === 'founding' && resolveSet(st, 'founders', st.rules).length === 0) {
-        st.colony = 'abandoned';
-        return;
-      }
-      settle(st, hash);
+      endMembership(st, hash);
+      return;
+    }
+    case 'member.remove': {
+      const m = st.members.get(b.key)!;
+      m.state = 'removed';
+      m.active = false;
+      m.removedAt = hash;
+      m.removedBy = signer;
+      endMembership(st, hash);
       return;
     }
     case 'doc.propose': {
