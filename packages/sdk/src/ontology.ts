@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs';
 import { sha256Hex } from './entries.js';
 
 /** Where the bundled text comes from. Update it together with ontology.md and ONTOLOGY_SHA256. */
-export const ONTOLOGY_SOURCE = 'bitbreak-colony-core@f4147d4:ontology.md';
+export const ONTOLOGY_SOURCE = 'bitbreak-colony-core@0cfd579:ontology.md';
 
 /** SHA-256 of the bundled text with LF line endings, recorded when it was bundled. */
-export const ONTOLOGY_SHA256 = '4343ab25553c50019655fde6793d680173fad54b431799622991314bd2686c88';
+export const ONTOLOGY_SHA256 = 'cc636c853d23b75bef8109fb34c712ce5cd9f9134513f79f1d81e3481b782d80';
 
 let cached: string | null = null;
 

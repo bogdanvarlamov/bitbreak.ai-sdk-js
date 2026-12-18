@@ -1,4 +1,4 @@
-// @bitbreak/sdk 0.2: colonies that live in one log, members that are keys, and a replay every node
+// @bitbreak/sdk 0.3: colonies that live in one log, members that are keys, and a replay every node
 // runs that ignores entries their signers weren't allowed to write.
 export { SDK_VERSION, PROTOCOL, versionLine } from './version.js';
 export { BitbreakError } from './errors.js';

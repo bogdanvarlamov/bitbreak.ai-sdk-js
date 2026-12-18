@@ -143,8 +143,8 @@ export class TestColony {
   withdraw(by: Key, task: Hash) {
     return this.add(by, 'task.withdraw', { task });
   }
-  closePlan(by: Key, plan: string, tasks: Hash[]) {
-    return this.add(by, PLAN_CLOSED, { tasks }, { plan });
+  closePlan(by: Key, plan: string) {
+    return this.add(by, PLAN_CLOSED, {}, { plan });
   }
   record(
     by: Key,

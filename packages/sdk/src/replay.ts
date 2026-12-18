@@ -580,9 +580,6 @@ export function check(st: ColonyState, signer: Key, env: Envelope): Violation | 
       const p = st.plans.get(planKey(signer, b.plan));
       if (!p) return badRef('unknown-plan', 'this member has no plan with that name');
       if (p.closed) return wrongState('plan-closed', 'the plan is already closed');
-      const named = new Set(env.refs.tasks as Hash[]);
-      if (named.size !== p.tasks.length || !p.tasks.every((h) => named.has(h)))
-        return wrongState('plan-tasks-mismatch', "a plan-closed record names exactly the plan's tasks");
       return null;
     }
     default: {

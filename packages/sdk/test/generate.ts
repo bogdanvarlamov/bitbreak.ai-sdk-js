@@ -225,7 +225,7 @@ export function build(ops: Op[], found: boolean): TestColony {
         } else {
           const plans = [...st.plans.values()].filter((p) => !p.closed);
           const p = pick(plans, o.a);
-          if (p) c.closePlan(honest ? p.poster : anyKey, p.name, honest ? p.tasks : p.tasks.slice(1));
+          if (p) c.closePlan(honest ? p.poster : anyKey, p.name);
         }
         break;
       }

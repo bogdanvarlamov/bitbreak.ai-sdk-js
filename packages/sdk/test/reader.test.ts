@@ -139,7 +139,7 @@ describe('the reader', () => {
     const bad = c.post(F, 'bad', { plan: 'p', worker_type: 'writer' });
     c.judge(F, c.deliver(A, c.claim(A, bad)), 'reject');
     const waiting = c.post(F, 'waiting', { plan: 'p', inputs: [bad] });
-    c.closePlan(F, 'p', [done, bad, waiting]);
+    c.closePlan(F, 'p');
     const st = c.state();
     assert.deepEqual(
       listTasks(st, { state: 'rejected' }, 0).map((t) => t.id),

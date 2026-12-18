@@ -21,14 +21,14 @@ import {
 import { K, rulesCharter } from './colony.js';
 
 describe('versions and the ontology', () => {
-  test('the SDK and the protocol share the 0.2 version line', () => {
-    assert.equal(versionLine(SDK_VERSION), '0.2');
-    assert.equal(versionLine(PROTOCOL), '0.2');
+  test('the SDK and the protocol share the 0.3 version line', () => {
+    assert.equal(versionLine(SDK_VERSION), '0.3');
+    assert.equal(versionLine(PROTOCOL), '0.3');
   });
 
-  test('the bundled ontology matches its recorded hash and is version 0.2', () => {
+  test('the bundled ontology matches its recorded hash and is version 0.3', () => {
     assert.equal(ontologyHash(), ONTOLOGY_SHA256);
-    assert.match(ontologyText(), /\*\*Version:\*\* 0\.2/);
+    assert.match(ontologyText(), /\*\*Version:\*\* 0\.3/);
   });
 });
 

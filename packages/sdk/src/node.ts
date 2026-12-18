@@ -562,13 +562,9 @@ export class BitbreakNode {
     });
   }
 
-  /** Close one of this member's plans with a plan-closed record that names its tasks. */
+  /** Close one of this member's plans. The plan keeps the tasks posted to it before the close, however many. */
   async closePlan(name: string): Promise<Hash> {
-    return this.writer().write((st) => ({
-      kind: PLAN_CLOSED,
-      refs: { tasks: st.plans.get(planKey(this.key, name))?.tasks ?? [] },
-      body: { plan: name },
-    }));
+    return this.writer().write({ kind: PLAN_CLOSED, refs: {}, body: { plan: name } });
   }
 
   // ---- records and blocks ---------------------------------------------------------------------------

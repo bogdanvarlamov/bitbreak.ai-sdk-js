@@ -36,10 +36,10 @@ describe('colony details', () => {
     assert.throws(() => parseColonyDetails('bitbreak-colony:!!!'), refused('bad_request', 'invalid-details'));
     const bad = formatColonyDetails({ ...details, networkKey: 'short' });
     assert.throws(() => parseColonyDetails(bad), refused('bad_request', 'invalid-details'));
-    const later = formatColonyDetails({ ...details, protocol: 'bitbreak/0.3' });
+    const other = formatColonyDetails({ ...details, protocol: 'bitbreak/0.1' });
     assert.throws(
-      () => parseColonyDetails(later),
-      (err) => refused('unsupported_protocol')(err) && (err as any).details.found === 'bitbreak/0.3',
+      () => parseColonyDetails(other),
+      (err) => refused('unsupported_protocol')(err) && (err as any).details.found === 'bitbreak/0.1',
     );
   });
 });

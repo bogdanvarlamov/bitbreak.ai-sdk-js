@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { PLAN_CLOSED } from '../src/index.js';
 import { K, TestColony, lastRule, rulesCharter } from './colony.js';
 
 const [F, A, B, C] = K;
@@ -404,7 +405,7 @@ describe('plans', () => {
     c.found();
     const a = c.done(F, A, 'p1', { plan: 'book' });
     const b = c.post(F, 'p2', { plan: 'book', inputs: [a] });
-    c.closePlan(F, 'book', [a, b]);
+    c.closePlan(F, 'book');
     const late = c.post(F, 'p3', { plan: 'book' });
     let p = c.state().plans.get(`${F}\nbook`)!;
     assert.equal(p.complete, false);
@@ -414,16 +415,28 @@ describe('plans', () => {
     assert.equal(p.complete, true);
   });
 
-  test("a plan-closed record names exactly the plan's tasks, and only its poster writes it", () => {
+  test('a plan-closed record names only the plan, and only its poster writes it', () => {
     const c = new TestColony();
     c.found();
     const a = c.post(F, 'p1', { plan: 'book' });
-    c.post(F, 'p2', { plan: 'book' });
-    const partial = c.closePlan(F, 'book', [a]);
-    const other = c.closePlan(A, 'book', [a]);
+    const other = c.closePlan(A, 'book');
+    const listed = c.add(F, PLAN_CLOSED, { tasks: [a] }, { plan: 'book' });
+    const closed = c.closePlan(F, 'book');
+    const again = c.closePlan(F, 'book');
     const st = c.state();
-    assert.equal(lastRule(st, partial), 'plan-tasks-mismatch');
     assert.equal(lastRule(st, other), 'unknown-plan');
+    assert.equal(lastRule(st, listed), 'schema:unexpected-ref:tasks');
+    assert.equal(st.plans.get(`${F}\nbook`)!.closed, closed);
+    assert.equal(lastRule(st, again), 'plan-closed');
+  });
+  test('a plan of more than 1,000 tasks closes and completes', () => {
+    const c = new TestColony();
+    c.found();
+    const tasks = Array.from({ length: 1500 }, (_, i) => c.post(F, `t${i}`, { plan: 'big' }));
+    c.closePlan(F, 'big');
+    for (const t of tasks) c.judge(F, c.deliver(A, c.claim(A, t)));
+    const p = c.state().plans.get(`${F}\nbig`)!;
+    assert.deepEqual([p.tasks.length, p.accepted, p.complete], [1500, 1500, true]);
   });
 
   test('a replaced task completes through its replacement', () => {
@@ -432,8 +445,8 @@ describe('plans', () => {
     const a = c.post(F, 'img', { plan: 'book', attempts: 1 });
     c.judge(F, c.deliver(A, c.claim(A, a)), 'reject');
     assert.deepEqual(c.state().plans.get(`${F}\nbook`)!.stuck, [a]);
-    const r = c.done(F, A, 'img-2', { plan: 'book', replaces: a });
-    c.closePlan(F, 'book', [a, r]);
+    c.done(F, A, 'img-2', { plan: 'book', replaces: a });
+    c.closePlan(F, 'book');
     assert.equal(c.state().plans.get(`${F}\nbook`)!.complete, true);
   });
 });

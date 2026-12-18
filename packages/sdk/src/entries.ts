@@ -29,7 +29,10 @@ export const PROTOCOL_KINDS = [
 ] as const;
 export type ProtocolKind = (typeof PROTOCOL_KINDS)[number];
 
-/** The one record kind the ontology defines: it closes a plan and names its tasks. */
+/**
+ * The one record kind the ontology defines: it closes a plan, and names only the plan. The plan's tasks
+ * are its poster's tasks under that name that come before the record in log order.
+ */
 export const PLAN_CLOSED = 'rec:bitbreak/plan-closed';
 /** Record kinds in this namespace belong to the ontology; colonies use their own namespaces. */
 export const RESERVED_NAMESPACE = 'bitbreak';
@@ -103,7 +106,7 @@ export const REFS: Record<string, Record<string, RefSpec>> = {
   'task.deliver': { claim: { kind: 'task.claim' } },
   'task.judge': { delivery: { kind: 'task.deliver' } },
   'task.withdraw': { task: { kind: 'task.post' } },
-  [PLAN_CLOSED]: { tasks: { kind: 'task.post', many: true } },
+  [PLAN_CLOSED]: {},
 };
 
 export function sha256Hex(text: string): string {
