@@ -3,10 +3,12 @@
 // Helia has no block API: blocks go through `ipfs.blockstore`, and `ipfs.pins.add()` is an async
 // generator that does nothing until drained. Bitswap serves any block to any connected peer that
 // asks for its CID, so in a private colony only members' nodes, which the connection gate lets in,
-// can fetch blocks.
+// can fetch blocks. A private colony's blocks are also sealed under its content keys (D21): the
+// CID names the sealed bytes, and only nodes that hold the epoch's key read them.
 import { CID } from 'multiformats/cid';
 import * as raw from 'multiformats/codecs/raw';
 import { sha256 } from 'multiformats/hashes/sha2';
+import type { BlockCipher } from './content.js';
 import { BitbreakError } from './errors.js';
 
 // interface-blockstore v7 (Helia 6) returns a generator of chunks from get(); older stores return bytes.
@@ -72,23 +74,31 @@ async function getChecked(ipfs: any, c: CID, signal: AbortSignal): Promise<Uint8
 
 export interface BlockOptions {
   timeoutMs?: number;
+  /** A private colony's: seals what is put, and opens what is fetched. */
+  cipher?: BlockCipher;
 }
 
-export async function putBytes(ipfs: any, bytes: Uint8Array | string): Promise<string> {
-  const data = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(String(bytes));
+export async function putBytes(ipfs: any, bytes: Uint8Array | string, { cipher }: BlockOptions = {}): Promise<string> {
+  const plain = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(String(bytes));
+  const data = cipher ? cipher.seal(plain) : plain;
   const cid = CID.create(1, raw.code, await sha256.digest(data));
   await ipfs.blockstore.put(cid, data);
   return cid.toString();
 }
 
-export async function getBytes(ipfs: any, cid: string, { timeoutMs = 15000 }: BlockOptions = {}): Promise<Uint8Array> {
+export async function getBytes(
+  ipfs: any,
+  cid: string,
+  { timeoutMs = 15000, cipher }: BlockOptions = {},
+): Promise<Uint8Array> {
   // blockstore.get fetches from peers over bitswap when the block is not local. Without a signal
   // it waits forever for a block nobody has.
-  return getChecked(ipfs, toCid(cid), AbortSignal.timeout(timeoutMs));
+  const bytes = await getChecked(ipfs, toCid(cid), AbortSignal.timeout(timeoutMs));
+  return cipher ? cipher.open(bytes) : bytes;
 }
 
-export async function putRecord(ipfs: any, obj: unknown) {
-  return putBytes(ipfs, new TextEncoder().encode(JSON.stringify(obj)));
+export async function putRecord(ipfs: any, obj: unknown, opts?: BlockOptions) {
+  return putBytes(ipfs, new TextEncoder().encode(JSON.stringify(obj)), opts);
 }
 
 export async function getRecord<T = any>(ipfs: any, cid: string, opts?: BlockOptions): Promise<T> {

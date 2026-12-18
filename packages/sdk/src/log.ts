@@ -2,8 +2,11 @@
 // signer and its identity's public key, resolved from its OrbitDB identity and cached, its payload,
 // its `next` links and its clock. Replay computes the state from all of it again after every update,
 // debounced, so an entry that arrives late and belongs earlier in the log's order takes its place
-// (4.5). Opening also checks what only the entries can tell: that the genesis names this protocol
-// version.
+// (4.5). Before each replay it collects the content keys wrapped to this node's member key in the
+// log's key entries, which Replay opens sealed bodies with. Opening also checks what only the
+// entries can tell: that the genesis names this protocol version.
+import type { KeyObject } from 'node:crypto';
+import { Keyring, buildKeyring, hasKeyEntries, opener, type Unwrapped } from './content.js';
 import type { Hash, Key, RawEntry } from './entries.js';
 import { BitbreakError } from './errors.js';
 import { createLog, openLog, type LogHandle, type OpenLogOptions, type Peer } from './network.js';
@@ -32,6 +35,11 @@ export class ColonyLog {
   problem: BitbreakError | null = null;
   /** How many entries the log held at the last replay. */
   size = 0;
+  /** The content keys this node held at the last replay. Always from the same entries as `state`. */
+  keyring = new Keyring();
+  /** What each key entry unwrapped to for this node, by hash. */
+  private readonly unwraps = new Map<Hash, Unwrapped>();
+  private encryptionKey: KeyObject | null = null;
   private readonly signers = new Map<string, { id: Key; publicKey: string }>();
   private readonly listeners = new Set<(st: ColonyState) => void>();
   private readonly waiters = new Set<() => void>();
@@ -186,9 +194,13 @@ export class ColonyLog {
       next.set(e.hash, n);
       for (const h of n) named.add(h);
     }
-    // State and graph change together, so a reader that takes both at once sees one set of entries.
+    // State, graph and keyring change together, so a reader that takes them at once sees one set of entries.
+    const keyring = hasKeyEntries(raw)
+      ? buildKeyring(raw, this.handle.peer.orbitdb.identity.id, this.encKey(), this.address, this.unwraps)
+      : new Keyring();
     this.size = entries.length;
-    this.state = replay(this.founder, raw);
+    this.state = replay(this.founder, raw, { open: opener(keyring, this.address) });
+    this.keyring = keyring;
     this.graph = { next, heads: entries.filter((e: any) => !named.has(e.hash)).map((e: any) => e.hash) };
     this.replays++;
     for (const done of [...this.waiters]) done();
@@ -207,6 +219,12 @@ export class ColonyLog {
         this.logger.warn(`a replay listener failed: ${err.message}`);
       }
     }
+  }
+
+  /** This node's X25519 private key, which content keys are wrapped to. Read from the data dir once. */
+  private encKey(): KeyObject {
+    this.encryptionKey ??= this.handle.peer.config.dataDir.loadOrCreateEncryptionKey().privateKey;
+    return this.encryptionKey;
   }
 
   /**

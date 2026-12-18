@@ -14,7 +14,7 @@ A colony of one, which does a task and judges the result:
 import { acceptIfChecksPass, createNode, openaiChat } from '@bitbreak/sdk';
 
 const node = await createNode({ dataDir: './data' });
-await node.found({ name: 'demo', private: true }); // only members' nodes connect
+await node.found({ name: 'demo', private: true }); // only members' nodes connect, and bodies are encrypted
 // A founder founding alone puts the charter in force with its own signature.
 await node.sign(await node.propose({ kind: 'charter', text: '# Demo\n\nWe write short summaries.\n' }));
 node.work({ types: ['summary'], handler: openaiChat({ model: 'gpt-4o-mini' }) });

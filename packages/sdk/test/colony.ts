@@ -1,10 +1,14 @@
 // Synthetic colony logs for Replay tests: entries are built in log order, with made-up hashes and
 // keys, and signed by whichever key a test names. Each entry links to the one before it and carries
-// an honest clock unless a test forges one. Nothing here checks rules; Replay does.
-import { createHash } from 'node:crypto';
+// an honest clock unless a test forges one. Nothing here checks rules; Replay does. Each key has a
+// real X25519 key pair, so a test can wrap content keys to members and seal bodies as nodes do.
+import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { buildKeyring, newEpoch, opener, sealEnvelope, wrapKey, type Keyring } from '../src/content.js';
+import type { LogGraph } from '../src/log.js';
+import type { Draft } from '../src/writer.js';
 import {
   ONTOLOGY_SHA256,
   PLAN_CLOSED,
@@ -12,6 +16,7 @@ import {
   replay,
   sha256Hex,
   type ColonyState,
+  type Envelope,
   type Hash,
   type Key,
   type RawEntry,
@@ -23,8 +28,22 @@ export const K = [key(1), key(2), key(3), key(4), key(5)];
 const b64u = (text: string) => createHash('sha256').update(text).digest('base64url');
 /** A made-up main peer id for a key's node. */
 export const peerOf = (k: Key) => `12D3KooWtest${k.slice(-12)}`;
-/** A made-up X25519 public key for a key. */
-export const encOf = (k: Key) => b64u(`enc ${k}`);
+const pairs = new Map<Key, { privateKey: KeyObject; publicKey: string }>();
+function pairOf(k: Key) {
+  let p = pairs.get(k);
+  if (!p) {
+    const { privateKey } = generateKeyPairSync('x25519');
+    p = { privateKey, publicKey: privateKey.export({ format: 'jwk' }).x as string };
+    pairs.set(k, p);
+  }
+  return p;
+}
+/** A key's X25519 public key, base64url: made on first use, the same for the rest of the run. */
+export const encOf = (k: Key) => pairOf(k).publicKey;
+/** A key's X25519 private key. */
+export const privOf = (k: Key) => pairOf(k).privateKey;
+/** The address TestColony binds wraps and sealed bodies to. */
+export const TEST_ADDRESS = '/orbitdb/zdpuTestColony';
 
 /** What Replay reads beside the payload, for a forged entry. */
 export type Forged = Partial<Pick<RawEntry, 'next' | 'clock' | 'identityKey'>>;
@@ -89,8 +108,91 @@ export class TestColony {
     return hash;
   }
 
+  /** The state a node without content keys computes: every sealed entry is pending. */
   state(): ColonyState {
     return replay(this.founder, this.entries);
+  }
+
+  /** The keyring of member `me`, from the wraps the log holds for it. */
+  keyring(me: Key): Keyring {
+    return buildKeyring(this.entries, me, privOf(me), TEST_ADDRESS);
+  }
+
+  /** The state `me`'s node computes, opening sealed bodies with the keys wrapped to it. */
+  stateFor(me: Key): ColonyState {
+    return replay(this.founder, this.entries, { open: opener(this.keyring(me), TEST_ADDRESS) });
+  }
+
+  /** The log's causal links, as ColonyLog gives them. */
+  graph(): LogGraph {
+    const next = new Map(this.entries.map((e) => [e.hash, e.next ?? []]));
+    const named = new Set([...next.values()].flat());
+    return { next, heads: this.entries.map((e) => e.hash).filter((h) => !named.has(h)) };
+  }
+
+  /** Append a Writer draft as `signer` wrote it, unchecked and in the clear. */
+  draft(signer: Key, d: Draft, forged: Forged = {}): Hash {
+    const extra: Record<string, unknown> = {};
+    if (d.to !== undefined) extra.to = d.to;
+    if (d.kind === 'task.post') extra.under = d.under === undefined ? this.charter() : d.under;
+    return this.add(signer, d.kind, d.refs ?? {}, d.body ?? {}, extra, forged);
+  }
+
+  /** Content keys by epoch id, for every epoch this colony made. */
+  readonly contentKeys = new Map<string, Buffer>();
+
+  /** Wraps of `epoch`'s key to each of `keys`. */
+  wraps(epoch: string, keys: Key[], key = this.contentKeys.get(epoch)!): Record<string, string> {
+    return Object.fromEntries(
+      keys.map((k) => [k, wrapKey(key, encOf(k), { address: TEST_ADDRESS, epoch, member: k })]),
+    );
+  }
+
+  /** A key.epoch by `by` with a new content key wrapped to `keys`; `epoch` reuses an id. */
+  keyEpoch(by: Key, keys: Key[], o: { epoch?: string; forged?: Forged } = {}): { hash: Hash; epoch: string } {
+    const made = newEpoch();
+    const epoch = o.epoch ?? made.epoch;
+    if (!this.contentKeys.has(epoch)) this.contentKeys.set(epoch, made.key);
+    const hash = this.add(by, 'key.epoch', {}, { epoch, wraps: this.wraps(epoch, keys) }, {}, o.forged);
+    return { hash, epoch };
+  }
+
+  /** A key.grant by `by` of the epoch of key.epoch `epochHash` to `keys`. */
+  keyGrant(by: Key, epochHash: Hash, keys: Key[]): Hash {
+    const e = this.entries.find((x) => x.hash === epochHash)!;
+    return this.add(by, 'key.grant', { epoch: epochHash }, { wraps: this.wraps((e.payload as any).body.epoch, keys) });
+  }
+
+  /**
+   * An entry with its body sealed under `epoch`, as a node writes it; `key` seals it with another
+   * key than the epoch's.
+   */
+  sealed(
+    signer: Key,
+    kind: string,
+    epoch: string,
+    refs: Record<string, Hash | Hash[]> = {},
+    body: Record<string, unknown> = {},
+    extra: Record<string, unknown> = {},
+    key: Buffer = this.contentKeys.get(epoch) ?? Buffer.alloc(32),
+  ): Hash {
+    const prev = this.entries.at(-1)?.hash;
+    const hash = `hash${String(++this.n).padStart(6, '0')}`;
+    const env = { v: 1, kind, refs, body, ts: this.n * 1000, ...extra } as Envelope;
+    this.entries.push({
+      hash,
+      signer,
+      payload: sealEnvelope(env, epoch, key, TEST_ADDRESS),
+      next: prev ? [prev] : [],
+      clock: { id: signer, time: this.n },
+      identityKey: signer,
+    });
+    return hash;
+  }
+
+  /** A task post sealed under `epoch`, under the charter in force unless told otherwise. */
+  sealedPost(by: Key, label: string, epoch: string, under: Hash | null = this.charter()) {
+    return this.sealed(by, 'task.post', epoch, {}, { label, instructions: `do ${label}`, attempts: 3 }, { under });
   }
 
   /** The charter in force now, by replaying the log so far. */
@@ -98,7 +200,8 @@ export class TestColony {
     return this.state().charter;
   }
 
-  genesis(signer: Key = this.founder, isPrivate = true, peer = peerOf(signer), enc = encOf(signer)) {
+  /** The genesis: of a public colony unless told otherwise, so bodies stay in the clear. */
+  genesis(signer: Key = this.founder, isPrivate = false, peer = peerOf(signer), enc = encOf(signer)) {
     return this.add(
       signer,
       'genesis',

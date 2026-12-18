@@ -1,7 +1,8 @@
 // The Writer: the only way a node appends to its colony's log. It builds the entry, checks it with
 // the guard Replay uses against the state replayed from everything the log holds, adds the checks
-// only the writer's node makes, appends, and waits for Replay to apply the entry. Its writes run one
-// at a time, so two calls on one node can't pass the same guard together (4.8).
+// only the writer's node makes, seals the body in a private colony, appends, and waits for Replay
+// to apply the entry. Its writes run one at a time, so two calls on one node can't pass the same
+// guard together (4.8).
 import { checksPass, failedChecks, type Check } from './checks.js';
 import { SchemaError, buildEnvelope, type Envelope, type Hash, type Key } from './entries.js';
 import { BitbreakError } from './errors.js';
@@ -34,6 +35,11 @@ export class Writer {
     /** The member key this node signs with. */
     readonly key: Key,
     private readonly clock: () => number = Date.now,
+    /**
+     * Turns a checked envelope into the payload to append: in a private colony, the node seals
+     * the body under its write epoch, or refuses with `no_content_key`. Without it, the envelope.
+     */
+    private readonly seal: (env: Envelope, st: ColonyState) => unknown = (env) => env,
   ) {}
 
   /**
@@ -68,14 +74,13 @@ export class Writer {
    */
   async check(draft: Draft | ((st: ColonyState) => Draft)): Promise<ColonyState> {
     const st = await this.log.refresh();
-    this.prepare(draft, st);
+    this.seal(this.prepare(draft, st), st);
     return st;
   }
 
   private async writeNow(draft: Draft | ((st: ColonyState) => Draft)): Promise<Hash> {
     const st = await this.log.refresh();
-    const env = this.prepare(draft, st);
-    const hash = await this.log.append(env);
+    const hash = await this.log.append(this.seal(this.prepare(draft, st), st));
     const after = await this.log.refresh();
     const invalid = after.invalid.find((e) => e.hash === hash);
     if (invalid) {
@@ -92,10 +97,14 @@ export class Writer {
   private async writeAllNow(drafts: Array<Draft | ((st: ColonyState) => Draft)>): Promise<Hash[]> {
     // Replay each checked entry into a copy of the state, under a stand-in hash, so the next one is
     // checked against the state it will be appended to. Stand-ins carry no clock, so the clock rule
-    // skips them: OrbitDB gives the real entries their clocks when they are appended.
+    // skips them: OrbitDB gives the real entries their clocks when they are appended. They stay in
+    // the clear; each is sealed when it is appended, and sealing is tried here so none is appended
+    // when one can't be.
     const st = structuredClone(await this.log.refresh());
     drafts.forEach((draft, i) => {
-      step(st, { hash: `batchEntry${i}NotAppended`, signer: this.key, payload: this.prepare(draft, st) });
+      const env = this.prepare(draft, st);
+      this.seal(env, st);
+      step(st, { hash: `batchEntry${i}NotAppended`, signer: this.key, payload: env }, { standIn: true });
       finish(st);
     });
     const hashes: Hash[] = [];

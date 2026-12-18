@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getBytes, pin, putBytes } from './blocks.js';
+import type { BlockCipher } from './content.js';
 import type { DeliveryMethod, DeliveryOutcome, DeliverySpec } from './results.js';
 
 export const METHODS: DeliveryMethod[] = ['auto', 'inline', 'ipfs', 'local', 'git', 's3', 'none'];
@@ -94,11 +95,13 @@ export interface DeliverContext {
   inlineMaxBytes: number;
   outputDir: string;
   warn: (m: string) => void;
+  /** Seals the artifact block, and opens it for the round trip, in a private colony. */
+  cipher?: BlockCipher;
 }
 
-async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array) {
+async function verifyRoundTrip(ipfs: any, cid: string, expected: Uint8Array, cipher?: BlockCipher) {
   try {
-    const got = Buffer.from(await getBytes(ipfs, cid));
+    const got = Buffer.from(await getBytes(ipfs, cid, { cipher }));
     if (!got.equals(Buffer.from(expected)))
       return { ok: false, error: 'round-trip mismatch: fetched bytes differ from what was written' };
     return { ok: true };
@@ -136,8 +139,8 @@ export async function deliver(
     res.inline = true;
     res.bytes = out.bytes.length;
   } else {
-    const cid = await putBytes(ctx.ipfs, out.bytes);
-    const verified = await verifyRoundTrip(ctx.ipfs, cid, out.bytes);
+    const cid = await putBytes(ctx.ipfs, out.bytes, { cipher: ctx.cipher });
+    const verified = await verifyRoundTrip(ctx.ipfs, cid, out.bytes, ctx.cipher);
     let pinned = false;
     try {
       pinned = await pin(ctx.ipfs, cid);

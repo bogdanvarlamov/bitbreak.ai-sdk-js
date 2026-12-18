@@ -14,8 +14,8 @@ Node.js 24 or later.
 
 - **Node and member key.** A node holds one member key and serves one colony. It makes the key in its data dir on first start. To take part in two colonies, run two nodes, each with its own data dir.
 - **Membership.** A member invites with a ticket. The ticket's holder asks the inviter's node to admit its key, the inviter's node writes the admission, and the admitted key joins. Members leave, or are removed by the charter's `remove` set or by their inviter. A membership can end at a set time, when the inviter's node removes the member.
-- **Colony.** A log whose first entry, the genesis, names the colony, the protocol version, the ontology version, the founder and whether the colony is private. A colony is founding until its first charter is in force, then active, and closed once a closure is in force. A closure during founding abandons it.
-- **Documents.** Text the members agree on, in versions that required signers sign or decline. The charter is the colony's constitution, and its rules block says who holds each role, who may invite and remove members, who proposes and signs each kind of document, and who may write each kind of record.
+- **Colony.** A log whose first entry, the genesis, names the colony, the protocol version, the ontology version, the founder and whether the colony is private. A private colony's nodes connect only to members' nodes, and its entry bodies and blocks are encrypted under content keys only members hold (see [Encryption](#encryption)). A colony is founding until its first charter is in force, then active, and closed once a closure is in force. A closure during founding abandons it.
+- **Documents.** Text the members agree on, in versions that required signers sign or decline. The charter is the colony's constitution, and its rules block says who holds each role, who may invite and remove members, who hands out content keys, who proposes and signs each kind of document, and who may write each kind of record.
 - **Tasks.** A request for work, identified by its post entry. A worker claims it under a lease, then delivers a result or fails it. The task's judge gives the verdict on a delivery: accept, send back, or reject.
 - **Plans and records.** A plan is a poster's tasks under one name, linked by their inputs. A record is an entry of a kind the colony defines, `rec:<namespace>/<name>`.
 - **Blocks.** Bytes named by their CID: results, files and documents.
@@ -95,6 +95,7 @@ Nodes read the first fenced code block in the charter whose info string is `json
   "roles": { "lead": ["<key>"], "reviewer": ["<key>", "<key>"] },
   "invite": "founders",
   "remove": "founders",
+  "keys": "founders",
   "documents": {
     "charter": { "sign": { "of": "founders", "need": "all" } },
     "playbook": { "propose": { "role": "lead" }, "sign": { "of": { "role": "lead" }, "need": 1 } }
@@ -113,6 +114,7 @@ A set of members is `"founders"` (the founding members), `"members"`, `{ "role":
 | Who may propose a document version | Any member |
 | Who may invite members | The founding members |
 | Who may remove members | The founding members, and each member's inviter |
+| Who holds and hands out a private colony's content keys (`keys`) | The founding members |
 | Who may write a record kind | Any member |
 | Who judges a task | Its poster |
 
@@ -128,7 +130,7 @@ Every call that writes returns the new entry's hash, or throws a `BitbreakError`
 |---|---|---|
 | `createNode({ dataDir, network?, logger?, trust? })` | Start a node, making its member key on first start. See [Options](#options). | |
 | `node.key` | This node's member key | |
-| `node.found({ name, private? })` | Create a colony: a new log and its genesis. `private` lets only members' nodes connect. Returns the colony view. | Anyone |
+| `node.found({ name, private? })` | Create a colony: a new log and its genesis, and in a private colony the first content key. `private` lets only members' nodes connect and encrypts bodies and blocks. Returns the colony view. | Anyone |
 | `node.invite({ role?, uses?, expiresInMs?, untilInMs?, approval?, publicAddrs?, publicAdmitAddrs? })` | Write an invitation with a new ticket key: as a founding member during founding, as a member afterwards. Defaults: one use, 24 h to redeem, manual approval, no end. `role` must be one the charter defines; `untilInMs` ends the membership. Returns `{ invitation, ticket }`. | During founding, a founding member; afterwards, the charter's `invite` set |
 | `node.uninvite(invitation)` | Revoke an invitation, so its ticket admits nobody more | Its author |
 | `node.open(ticket, { name?, approvalTimeoutMs?, timeoutMs? })` | Redeem a ticket: be admitted by the inviter's node, waiting up to 10 min for its approval, then sync the log, within 30 s by default. Returns the colony view. Still pending: `wrong_state` (`admission-pending`) with `details.request`; call it again to go on waiting. | A ticket's holder |
@@ -203,8 +205,8 @@ A task becomes claimable as soon as its inputs are accepted. A plan is complete 
 | Call | What it does | Who may |
 |---|---|---|
 | `node.record(kind, content, { to?, refs? })` | Write a record of a colony kind, `rec:<namespace>/<name>`, optionally addressed to a member or role and naming earlier entries. The `bitbreak` namespace belongs to the ontology. | The kind's writers in the charter, by default any member |
-| `node.putBlock(bytes)` | Store bytes and keep them. Returns the CID. | Any node of the colony |
-| `node.getBlock(cid, { timeoutMs? })` | Fetch bytes from this node or another, checked against the CID. Fails with `block_not_found` after 15 s by default. | Any node of the colony |
+| `node.putBlock(bytes)` | Store bytes and keep them. Returns the CID. In a private colony the bytes are sealed first, and the CID names the sealed block. | Any node of the colony |
+| `node.getBlock(cid, { timeoutMs? })` | Fetch bytes from this node or another, checked against the CID, and opened in a private colony. Fails with `block_not_found` after 15 s by default, and with `no_content_key` when this node holds no key for the block. | Any node of the colony |
 
 ### Reading
 
@@ -221,7 +223,7 @@ Views are plain JSON values computed from the replayed log, and they show only v
 | `node.needs(key?)` | What needs a member, this node's by default: the tasks addressed to it or its roles that it can claim, the deliveries waiting for its verdict, the versions waiting for its signature, its admission while it hasn't joined, and, for this node's key, the admission requests waiting for its approval |
 | `node.entries(filter?)` | The valid entries that match a filter, in log order |
 | `node.invalid()` | The entries replay found invalid, each with the rule it broke |
-| `node.status()` | The member key, the SDK and protocol versions, the colony, how many of its nodes this node syncs with, when it last received entries, its addresses, and its admission host's peer id and addresses |
+| `node.status()` | The member key, the SDK and protocol versions, the colony, how many of its nodes this node syncs with, when it last received entries, how many entries the log holds, how many are invalid and how many are pending (`sealed`), its addresses, and its admission host's peer id and addresses |
 | `node.ontology()` | The ontology text and its SHA-256, and the hash the colony's genesis names |
 
 A filter selects entries by `kind`, `signer`, `to` (the addressee), `workerType` (of the task the entry belongs to) and `ref` (an entry it names); each takes a value or a list. Named filters: `laws` (the genesis, documents, membership and content keys) and `work` (tasks and records) select entries by kind. `addressed-to-me` and `verdicts-i-owe` select what is in the member's `needs()`, by each item's entry: `addressed-to-me` the posts of the tasks it can claim that are addressed to it or its roles, the proposals of the versions waiting for its signature, and its admission; `verdicts-i-owe` the deliveries waiting for its verdict. Records addressed to a member aren't in its `needs()`; a `to` filter selects them.
@@ -346,6 +348,7 @@ A refused call throws a `BitbreakError` with a `code`, the `rule` that refused i
 | `colony_mismatch` | The data dir holds another colony |
 | `block_not_found` | No reachable node had a block, or the colony's log, in time, or no admitter named in a ticket answered (`admitter-unreachable`) |
 | `no_colony` | The call needs a colony, and the node holds none yet |
+| `no_content_key` | In a private colony, this node holds no content key it may write under yet (`no-content-key`), or none for the block it reads |
 | `not_found` | A read names a task or a delivery the colony doesn't have, or an admission request that isn't waiting |
 
 If an entry arrives after the node's check and makes the new entry invalid, the call throws that rule's error, with the new entry's hash in `details.entry`.
@@ -354,7 +357,7 @@ If an entry arrives after the node's check and makes the new entry invalid, the 
 
 | Option | Default | |
 |---|---|---|
-| `dataDir` | required | The member key, the transport, admission and encryption keys, the copy of the log, the blocks and `colony.json`. One per node, readable only by the operator's account. |
+| `dataDir` | required | The member key, the transport, admission and encryption keys (the encryption key unwraps content keys), the copy of the log, the blocks and `colony.json`. One per node, readable only by the operator's account. |
 | `network.bootstrap` | `[]` | Addresses to dial, besides those in the ticket. Redialed every 10 s until connected. |
 | `network.mdns` | `true` | LAN discovery |
 | `network.tcpPort`, `network.wsPort` | `4001`, `4002` | The main host. `0` picks a free port. |
@@ -368,6 +371,17 @@ The SDK reads no environment variables, except the defaults of `openaiChat`. Whe
 
 Each node runs two libp2p hosts. The main host serves Helia and the log; in a private colony it connects only to the peer ids the log binds to current members (the founder's in the genesis, the others' in their admissions), and closes the connections of members who leave or are removed. The admission host serves only `/bitbreak/admit/0.4.0`, one request per connection, so ticket holders reach nothing else. Besides the addresses in the ticket and mDNS, every node announces its addresses on the colony's own pubsub topic and dials the nodes it hears of there, so a node connected to any member's node reaches the others. Addresses never go into the log.
 
+## Encryption
+
+A private colony's nodes seal entry bodies and blocks themselves, under content keys, so the members' nodes are the only ones that can read them, also when a block or an entry reaches a node some other way. A public colony seals nothing.
+
+- **What stays in the clear.** The envelope of every entry: its kind, signer, references, addressee and time. The bodies of the genesis, of `member.*` and `key.*` entries, and of the charter's own entries (its proposals, signatures and declines), so a node can tell who is a member and what the charter says before it holds a key (D21). Every other body is sealed: tasks and their claims, deliveries and verdicts, other documents, and records. So are blocks: result records, artifacts and `putBlock` bytes.
+- **Content keys and epochs.** A content key is 32 random bytes, named by an epoch id. A `key.epoch` entry starts an epoch and wraps its key to each member's encryption key (X25519, made in `encryption.key` in the data dir; its public half is in the genesis or the admission). A `key.grant` wraps an existing epoch's key to members who lack it. A body is sealed with AES-256-GCM, bound to the rest of its envelope and to the colony, so it can't be moved under another entry.
+- **Keyholders.** The charter's `keys` set, the founding members by default, hand out keys. Their nodes do it on their own after every replay: the founder's node writes the first epoch when it founds the colony; a keyholder's node grants every epoch it holds to each admitted key and member that lacks it; and when a removed member holds the key of a current epoch, it writes a new epoch without the removed member. Leaving doesn't rotate the key.
+- **History.** A new member gets every earlier epoch, so it reads the colony's history once its grants arrive. Until then, entries it can't open are pending: neither applied nor invalid, and counted in `status().sealed`.
+- **Writing.** A node seals under the latest current epoch it holds that wraps no removed member. Right after a removal, until a keyholder's node writes the new epoch, there is none, and writes of sealed entries fail with `no_content_key`. Two keyholders that rotate at once make two current epochs; both are valid, and members get both.
+- **After a removal.** The removed member keeps the keys it held, so it can still read what was written before its removal. It gets no key for what is written after the new epoch, and members' nodes no longer connect to its node.
+
 ## Versions
 
 `SDK_VERSION` is `0.4.0`, and `PROTOCOL`, which every genesis names, is `bitbreak/0.4`. The SDK, the daemon and the MCP server share the 0.4 version line: every 0.4.x release of one works with every 0.4.x release of the others, and a 0.4.x node opens every colony that any 0.4.x release founded. A change that breaks this is released as 0.5.0 of all three together. Tickets and logs of another version line are refused with `unsupported_protocol`.
@@ -378,7 +392,7 @@ Each node runs two libp2p hosts. The main host serves Helia and the log; in a pr
 - Any node connected to a colony's nodes can append to its log. In a private colony that means only members' nodes; in a public colony, a stranger can read everything and append entries that replay ignores but every node stores. Prefer private colonies.
 - An admission binds a key to a peer id once: a removed key is never admitted again, and its node is refused. A removed member's entries count only where the removal's writer had seen them, and the clock rule keeps a writer from making an entry sort before entries it had seen.
 - A ticket holds a secret, so pass it privately; the inviter's node never keeps it, and nothing logs it. Private keys stay in the data dir, readable only by the operator's account, and never go into the log or a block.
-- In 0.4.0 a private colony's entries and blocks are not yet encrypted: the gate keeps them from non-members' nodes.
+- A private colony's bodies and blocks are sealed under content keys that only members hold, and the gate keeps non-members' nodes from connecting at all. A public colony's are readable to anyone. See [Encryption](#encryption).
 - Entry timestamps are the writer's clock, for display. Replay never reads them, and each node judges leases with its own clock and a 30 s grace.
 - Task text, data and inputs come from other members. Handlers with tools must treat them as data.
 

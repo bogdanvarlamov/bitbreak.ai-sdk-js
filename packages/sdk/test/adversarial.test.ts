@@ -18,6 +18,7 @@ import {
 import { K, encOf, rulesCharter } from './colony.js';
 import {
   appendRaw,
+  canSeal,
   replayed,
   signCharter,
   startNode,
@@ -77,6 +78,7 @@ describe('entries their signers were not allowed to write', { concurrency: false
     await m.join();
     await x.open((await f.invite({ approval: 'auto' })).ticket);
     nodes = [f, c, m, x];
+    await until(() => nodes.every(canSeal), 30000, 'every node to get a content key');
 
     ask = await f.post({ label: 'ask', to: c.key, instructions: 'Answer this' });
     job = await f.post({ label: 'job', worker_type: 'writer', instructions: 'Write it', judge: 'role:reviewer' });
@@ -242,6 +244,29 @@ describe('entries their signers were not allowed to write', { concurrency: false
   test('member.leave: only a member leaves', T, () =>
     refusedEverywhere([{ by: x, entry: { kind: 'member.leave' }, rule: 'not-a-member' }]),
   );
+
+  test('key.epoch and key.grant: only a keyholder hands out content keys, under new epoch ids', T, () => {
+    const first = [...stateOf(f).epochs.values()][0];
+    const wraps = (k: Key) => ({ [k]: 'A'.repeat(124) });
+    return refusedEverywhere([
+      {
+        by: m,
+        entry: { kind: 'key.epoch', body: { epoch: 'ab'.repeat(16), wraps: wraps(m.key) } },
+        rule: 'not-keyholder',
+      },
+      {
+        by: m,
+        entry: { kind: 'key.grant', refs: { epoch: first.hash }, body: { wraps: wraps(m.key) } },
+        rule: 'not-keyholder',
+      },
+      {
+        by: x,
+        entry: { kind: 'key.grant', refs: { epoch: first.hash }, body: { wraps: wraps(x.key) } },
+        rule: 'not-a-member',
+      },
+      { by: f, entry: { kind: 'key.epoch', body: { epoch: first.id, wraps: wraps(f.key) } }, rule: 'duplicate-epoch' },
+    ]);
+  });
 
   test('task.post: only a member posts, under the charter in force, for roles the charter defines', T, () =>
     refusedEverywhere([

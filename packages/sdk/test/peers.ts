@@ -2,15 +2,18 @@
 // LAN discovery. Several run in one process, each with its own data dir. Nodes join colonies with
 // tickets, as people do.
 import { multiaddr } from '@multiformats/multiaddr';
+import { sealEnvelope, sourcesOf, writeEpoch } from '../src/content.js';
 import { DataDir } from '../src/datadir.js';
 import { addressesOf, createPeer, stopPeer, type Peer } from '../src/network.js';
 import { resolveOptions, type Logger, type NodeOptions } from '../src/options.js';
 import {
   BitbreakError,
   createNode,
+  mustSeal,
   type BitbreakErrorCode,
   type BitbreakNode,
   type ColonyState,
+  type Envelope,
   type Hash,
   type InviteOptions,
   type Key,
@@ -112,7 +115,8 @@ export async function twoFounders(
 
 /**
  * `inviter` invites with automatic approval, and `joiner` redeems the ticket, opens the colony and
- * joins. Returns the invitation and the ticket.
+ * joins; in a private colony, it waits until a keyholder has granted the joiner the content key to
+ * write under. Returns the invitation and the ticket.
  */
 export async function bringIn(
   inviter: BitbreakNode,
@@ -122,8 +126,15 @@ export async function bringIn(
   const t = await inviter.invite({ approval: 'auto', ...opts });
   await joiner.open(t.ticket);
   await joiner.join();
+  if (stateOf(joiner).genesis?.private) await until(() => canSeal(joiner), 30000, 'the joiner to get a content key');
   return t;
 }
+
+/** Whether a node holds a content key it may write under now. */
+export const canSeal = (n: BitbreakNode): boolean => {
+  const log = (n as any).held.log;
+  return writeEpoch(log.state, log.graph, log.keyring) !== null;
+};
 
 /** Whether a node's state holds `key` as an admitted key or a member. */
 export const admitted = (n: BitbreakNode, key: Key): boolean => {
@@ -160,18 +171,36 @@ export interface RawDraft {
   to?: string;
   /** Task posts only: the charter version the task names. Defaults to null. */
   under?: Hash | null;
+  /** Leave a body the colony seals in the clear. */
+  clear?: boolean;
 }
 
 /**
  * Append an entry to a node's colony log through OrbitDB, skipping the Writer and every check it
- * makes, as a modified node would. OrbitDB signs the entry with the node's member key. Resolves
- * with the entry's hash.
+ * makes, as a modified node would. OrbitDB signs the entry with the node's member key. In a private
+ * colony the body is sealed, as the colony seals it, under the latest epoch the node holds a key
+ * for, even one the node may no longer write under; `clear` leaves it in the clear. Resolves with
+ * the entry's hash.
  */
-export function appendRaw(n: BitbreakNode, { kind, refs = {}, body = {}, to, under = null }: RawDraft): Promise<Hash> {
-  const payload: Record<string, unknown> = { v: 1, kind, refs, body, ts: Date.now() };
-  if (to !== undefined) payload.to = to;
-  if (kind === 'task.post') payload.under = under;
-  return (n as any).held.log.db.add(payload);
+export function appendRaw(
+  n: BitbreakNode,
+  { kind, refs = {}, body = {}, to, under = null, clear = false }: RawDraft,
+): Promise<Hash> {
+  const log = (n as any).held.log;
+  const env: Record<string, unknown> = { v: 1, kind, refs, body, ts: Date.now() };
+  if (to !== undefined) env.to = to;
+  if (kind === 'task.post') env.under = under;
+  let payload: unknown = env;
+  const st: ColonyState = log.state;
+  if (!clear && mustSeal(st, env as unknown as Envelope)) {
+    const held = [...st.epochs.values()]
+      .reverse()
+      .map((e) => ({ epoch: e.id, key: log.keyring.candidates(e.id, sourcesOf(e))[0] }))
+      .find((x) => x.key);
+    const w = writeEpoch(st, log.graph, log.keyring) ?? held;
+    if (w) payload = sealEnvelope(env as unknown as Envelope, w.epoch, w.key, log.address);
+  }
+  return log.db.add(payload);
 }
 
 /** The lines a node started by startNode has logged. */

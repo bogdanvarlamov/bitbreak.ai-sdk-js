@@ -2,7 +2,9 @@
 // which checks the entry with Replay's guard before it appends; every read is a view of the state
 // Replay computed from the log. The node makes its member key on first start, before any colony
 // exists. Its networking starts with a colony: a main host for Helia and the log, gated to members
-// in a private colony, and an admission host where ticket holders ask to be admitted.
+// in a private colony, and an admission host where ticket holders ask to be admitted. In a private
+// colony the node seals entry bodies and blocks under the colony's content keys, and a keyholder's
+// node hands the keys out.
 import path from 'node:path';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { multiaddr } from '@multiformats/multiaddr';
@@ -18,6 +20,7 @@ import {
 } from './admission.js';
 import { getBytes, getRecord, pin, putBytes, putRecord } from './blocks.js';
 import { runChecks, type Check, type CheckInput, type ChecksSpec } from './checks.js';
+import { blockCipher, keyDuties, sealPayload, type BlockCipher } from './content.js';
 import { DataDir, type ColonyFile } from './datadir.js';
 import { deliver as storeOutput, toOutput } from './delivery.js';
 import { follow as followLog, type FollowItem, type FollowOptions } from './follow.js';
@@ -34,6 +37,7 @@ import {
 import { BitbreakError } from './errors.js';
 import type { AcceptFn, HandlerResult, JudgeWithOptions, Registration, WorkOptions } from './handler.js';
 import { JudgeRuntime, type Review } from './judging.js';
+import { KeyRuntime } from './keyholder.js';
 import { DEFAULT_LEASE_MS } from './leases.js';
 import { ColonyLog } from './log.js';
 import { MembershipRuntime } from './membership.js';
@@ -215,6 +219,8 @@ export interface NodeStatus {
   entries: number;
   /** How many of them are invalid. */
   invalid: number;
+  /** How many of them are pending: sealed under a content key this node doesn't hold, or naming such an entry. */
+  sealed: number;
   /** This node's listen addresses. */
   addresses: string[];
 }
@@ -253,6 +259,7 @@ interface Held {
   admission: AdmissionHost;
   desk: AdmissionDesk;
   membership: MembershipRuntime;
+  keys: KeyRuntime;
 }
 
 /** Start a node on a data dir. A data dir that holds a colony opens it again. */
@@ -335,8 +342,10 @@ export class BitbreakNode {
       let log: ColonyLog | null = null;
       try {
         log = await ColonyLog.create(peer);
-        const writer = new Writer(log, this.key);
+        const writer = this.writerFor(log);
         await writer.write(genesis);
+        // A private colony's first content key, so its members can write sealed entries from the start.
+        for (const d of keyDuties(log.state, log.graph, this.key, log.keyring, log.address)) await writer.write(d);
         const file: ColonyFile = { address: log.address, name, founder: this.key, private: isPrivate, bootstrap: [] };
         this.dataDir.save(file);
         await this.hold(peer, log, writer, file);
@@ -397,7 +406,7 @@ export class BitbreakNode {
           bootstrap: t.bootstrap,
         };
         this.dataDir.save(file);
-        await this.hold(peer, log, new Writer(log, this.key), file);
+        await this.hold(peer, log, this.writerFor(log), file);
         this.logger.info(`🟢 opened colony "${file.name}" at ${log.address}`);
         return colonyView(log.state, file);
       } catch (err) {
@@ -601,8 +610,10 @@ export class BitbreakNode {
     });
     // Refuse before storing anything when this member can't deliver on the claim.
     const { t } = claimInfo(await h.writer.check(draft('pending')), claim);
+    const cipher = await this.cipher(h);
     const stored = await storeOutput({ label: t.label }, out, {
       ipfs: h.peer.ipfs,
+      cipher,
       inlineMaxBytes: INLINE_MAX_BYTES,
       outputDir: path.join(this.dataDir.path, 'output'),
       warn: (m) => this.logger.warn(`⚠️  ${m}`),
@@ -621,7 +632,7 @@ export class BitbreakNode {
       meta: r.meta,
       completed_at: Date.now(),
     };
-    const cid = await putRecord(h.peer.ipfs, record);
+    const cid = await putRecord(h.peer.ipfs, record, { cipher });
     await this.keep([cid]);
     return h.writer.write(draft(cid));
   }
@@ -691,23 +702,29 @@ export class BitbreakNode {
     return this.writer().write({ kind, refs: refs ?? {}, to, body: content });
   }
 
-  /** Store bytes as a block, and keep it. Returns its CID. */
+  /**
+   * Store bytes as a block, and keep it. Returns its CID. In a private colony the block is sealed
+   * under the write epoch's content key, and the CID names the sealed bytes.
+   */
   async putBlock(bytes: Uint8Array | string): Promise<string> {
     const h = this.need();
     if (typeof bytes !== 'string' && !(bytes instanceof Uint8Array))
       throw new BitbreakError('bad_request', 'a block holds bytes or text', { rule: 'schema:block' });
-    const cid = await putBytes(h.peer.ipfs, bytes);
+    const cid = await putBytes(h.peer.ipfs, bytes, { cipher: await this.cipher(h) });
     await this.keep([cid]);
     return cid;
   }
 
   /**
    * Fetch a block by its CID, from this node or another, checked against the CID. Fails with
-   * `block_not_found` after `timeoutMs`, 15 s by default.
+   * `block_not_found` after `timeoutMs`, 15 s by default. In a private colony the block is
+   * opened with the key of the epoch it names: `no_content_key` when this node holds none.
    */
   async getBlock(cid: string, { timeoutMs = BLOCK_TIMEOUT_MS }: { timeoutMs?: number } = {}): Promise<Uint8Array> {
     const h = this.need();
-    return getBytes(h.peer.ipfs, cid, { timeoutMs });
+    const bytes = await getBytes(h.peer.ipfs, cid, { timeoutMs });
+    const cipher = await this.cipher(h);
+    return cipher ? cipher.open(bytes) : bytes;
   }
 
   // ---- reading ------------------------------------------------------------------------------------
@@ -764,8 +781,9 @@ export class BitbreakNode {
       d = t.deliveries.find((x) => x.verdict?.verdict === 'accept');
       if (!d) throw new BitbreakError('wrong_state', `the task is ${t.state}, not accepted`, { rule: 'not-accepted' });
     }
-    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs });
-    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs });
+    const cipher = await this.cipher(h);
+    const record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs, cipher });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs, cipher });
     if (!artifact.ok)
       throw new BitbreakError('block_not_found', `the result of ${t.label} can't be read: ${artifact.error}`, {
         rule: 'block-not-found',
@@ -812,6 +830,7 @@ export class BitbreakNode {
         lastUpdate: null,
         entries: 0,
         invalid: 0,
+        sealed: 0,
         addresses: [],
       };
     const st = await h.log.refresh();
@@ -829,6 +848,7 @@ export class BitbreakNode {
       lastUpdate,
       entries: h.log.size,
       invalid: st.invalid.length,
+      sealed: st.sealed.size,
       addresses: addressesOf(h.peer),
     };
   }
@@ -894,6 +914,7 @@ export class BitbreakNode {
       this.held = null;
       if (h) {
         h.membership.stop();
+        h.keys.stop();
         await h.admission.stop().catch(() => {});
         await h.log.close();
         await stopPeer(h.peer);
@@ -903,7 +924,7 @@ export class BitbreakNode {
 
   // ---- internals ----------------------------------------------------------------------------------
 
-  /** Hold a colony: start its admission host and membership runtime, and the runtimes on its log. */
+  /** Hold a colony: start its admission host, membership and keyholder runtimes, and the runtimes on its log. */
   private async hold(peer: Peer, log: ColonyLog, writer: Writer, file: ColonyFile) {
     const net = this.opts.network;
     const admitKey = await loadOrCreateLibp2pKey(this.dataDir.admitKeyFile, this.logger);
@@ -930,9 +951,22 @@ export class BitbreakNode {
     });
     const pins = file.bootstrap.map(peerIdIn).filter((id): id is string => id !== null);
     const membership = new MembershipRuntime({ peer, log, writer, me: this.key, pins, logger: this.logger });
-    this.held = { peer, log, writer, file, admission, desk, membership };
+    const keys = new KeyRuntime({ log, writer, me: this.key, logger: this.logger });
+    this.held = { peer, log, writer, file, admission, desk, membership, keys };
     this.worker.attach(log);
     this.judging.attach(log);
+  }
+
+  /** The Writer for a colony log: it seals what the colony seals, under the write epoch. */
+  private writerFor(log: ColonyLog): Writer {
+    return new Writer(log, this.key, Date.now, (env, st) => sealPayload(env, st, log.graph, log.keyring, log.address));
+  }
+
+  /** A private colony's block cipher, over the state replayed now; none for a public colony. */
+  private async cipher(h: Held): Promise<BlockCipher | undefined> {
+    if (!h.file.private) return undefined;
+    const st = await h.log.refresh();
+    return blockCipher(st, h.log.graph, h.log.keyring, h.log.address);
   }
 
   /** Open the colony the data dir holds, as on a restart. Its log is on this node's storage. */
@@ -945,7 +979,7 @@ export class BitbreakNode {
       log = await ColonyLog.open(peer, file.address);
       await log.refresh();
       if (log.problem) throw log.problem;
-      await this.hold(peer, log, new Writer(log, this.key), file);
+      await this.hold(peer, log, this.writerFor(log), file);
     } catch (err) {
       await log?.close();
       await stopPeer(peer);
@@ -1086,9 +1120,10 @@ export class BitbreakNode {
     timeoutMs: number,
   ): Promise<{ record: ResultRecord | null; artifact: Artifact | null; input: CheckInput }> {
     const h = this.need();
+    const cipher = await this.cipher(h);
     let record: ResultRecord;
     try {
-      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs });
+      record = await getRecord<ResultRecord>(h.peer.ipfs, d.result, { timeoutMs, cipher });
     } catch (err: any) {
       const error = `can't fetch the result record ${d.result}: ${err.message}`;
       return {
@@ -1097,7 +1132,7 @@ export class BitbreakNode {
         input: { retrievable: false, error, text: null, bytes: 0, contentType: d.contentType },
       };
     }
-    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs });
+    const artifact = await fetchArtifact(h.peer.ipfs, record, { timeoutMs, cipher });
     return {
       record,
       artifact,

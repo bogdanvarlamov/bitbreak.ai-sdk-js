@@ -3,12 +3,16 @@
 // An entry that breaks a rule changes nothing and is listed as invalid. Replay is a pure function of
 // the entries, their signers, their references and their OrbitDB links and logical clocks: no
 // wall clock, no node settings and no network. Membership moves from an invitation to an admission
-// by the inviter, then a join by the admitted key, and ends with a leave or a removal.
+// by the inviter, then a join by the admitted key, and ends with a leave or a removal. In a private
+// colony most bodies are sealed under content keys (D21): Replay opens them with the keys the node
+// holds, and a body it holds no key for leaves its entry pending, neither applied nor invalid.
 import type { Check, ChecksSpec } from './checks.js';
 import {
   PLAN_CLOSED,
   REFS,
+  checkBody,
   decodeEntry,
+  isClearKind,
   isProtocolKind,
   isRole,
   refList,
@@ -241,6 +245,36 @@ export interface ValidEntry {
   env: Envelope;
 }
 
+/** A content-key epoch: its key.epoch entry, and every key wrapped for it there or in a grant since. */
+export interface EpochInfo {
+  /** The epoch id: 16 bytes as hex. */
+  id: string;
+  /** Its key.epoch entry. */
+  hash: Hash;
+  by: Key;
+  /** The member keys its key is wrapped to. */
+  wraps: Set<Key>;
+  /** The key.grant entries for it. */
+  grants: Hash[];
+}
+
+/**
+ * How Replay opens a sealed body: with the keys this node holds for `epoch` that the key entries in
+ * `from` gave it. Returns the body; null when it holds no such key, so the entry waits; false when
+ * every such key fails.
+ */
+export type Opener = (
+  env: Envelope,
+  epoch: string,
+  sealed: string,
+  from: ReadonlySet<Hash>,
+) => Record<string, any> | null | false;
+
+export interface ReplayOptions {
+  /** Opens sealed bodies. Without it, every sealed entry is pending. */
+  open?: Opener;
+}
+
 export interface ColonyState {
   founder: Key;
   genesis: GenesisInfo | null;
@@ -271,6 +305,13 @@ export interface ColonyState {
   entries: ValidEntry[];
   /** The kind of every valid entry so far, for reference checks. */
   kinds: Map<Hash, string>;
+  /** A private colony's content-key epochs, by epoch id. */
+  epochs: Map<string, EpochInfo>;
+  /**
+   * Pending entries: sealed under an epoch this node holds no key for, or naming a pending entry.
+   * Neither applied nor invalid; they count once a key for them arrives.
+   */
+  sealed: Set<Hash>;
 }
 
 export function emptyState(founder: Key): ColonyState {
@@ -296,6 +337,8 @@ export function emptyState(founder: Key): ColonyState {
     invalid: [],
     entries: [],
     kinds: new Map(),
+    epochs: new Map(),
+    sealed: new Set(),
   };
 }
 
@@ -307,8 +350,13 @@ export function emptyState(founder: Key): ColonyState {
  * (`removed`) wherever they sort, because a writer can make an entry sort before one it had seen.
  * Which removals are valid can depend on which entries are dropped, so the fold runs again with the
  * dropped entries until they stop changing, at most once more per removal in the log.
+ *
+ * A sealed body opens with the keys that valid key entries anywhere in the log wrapped to this node,
+ * since a new member's grant comes after the history it opens. The first fold counts every key entry;
+ * when some turn out invalid, the fold runs again with only the valid ones, so a key from an entry
+ * no node counts never opens a body.
  */
-export function replay(founder: Key, entries: Iterable<RawEntry>): ColonyState {
+export function replay(founder: Key, entries: Iterable<RawEntry>, opts: ReplayOptions = {}): ColonyState {
   const list = [...entries];
   const times = new Map<Hash, number>();
   const next = new Map<Hash, Hash[]>();
@@ -317,16 +365,35 @@ export function replay(founder: Key, entries: Iterable<RawEntry>): ColonyState {
     next.set(e.hash, e.next ?? []);
   }
   const removals = list.filter((e) => kindOf(e.payload) === 'member.remove').length;
+  let from = new Set(list.filter((e) => isKeyEntry(e.payload)).map((e) => e.hash));
+  const limit = 1 + removals + from.size;
   let dropped = new Set<Hash>();
   for (let folds = 1; ; folds++) {
-    const st = fold(founder, list, times, dropped);
+    const st = fold(founder, list, { times, open: opts.open, from }, dropped);
     const after = droppedByRemovals(st, list, next);
-    if (sameSet(after, dropped) || folds > removals) return st;
+    const counted = validKeyEntries(st);
+    if ((sameSet(after, dropped) && sameSet(counted, from)) || folds >= limit) return st;
     dropped = after;
+    from = counted;
   }
 }
 
-function fold(founder: Key, list: RawEntry[], times: Map<Hash, number>, dropped: Set<Hash>): ColonyState {
+const isKeyEntry = (payload: unknown) => {
+  const k = kindOf(payload);
+  return k === 'key.epoch' || k === 'key.grant';
+};
+
+/** The key entries a state holds as valid: each epoch's key.epoch and its grants. */
+function validKeyEntries(st: ColonyState): Set<Hash> {
+  const out = new Set<Hash>();
+  for (const e of st.epochs.values()) {
+    out.add(e.hash);
+    for (const g of e.grants) out.add(g);
+  }
+  return out;
+}
+
+function fold(founder: Key, list: RawEntry[], o: StepOptions, dropped: Set<Hash>): ColonyState {
   const st = emptyState(founder);
   for (const e of list) {
     if (dropped.has(e.hash)) {
@@ -339,7 +406,7 @@ function fold(founder: Key, list: RawEntry[], times: Map<Hash, number>, dropped:
       });
       continue;
     }
-    step(st, e, times);
+    step(st, e, o);
   }
   finish(st);
   return st;
@@ -372,34 +439,58 @@ function ancestors(next: Map<Hash, Hash[]>, from: Hash[]): Set<Hash> {
 
 const sameSet = <T>(a: Set<T>, b: Set<T>) => a.size === b.size && [...a].every((x) => b.has(x));
 
+export interface StepOptions {
+  /** The clock time of every entry of the log, for the clock rule; entries without a clock skip the rule. */
+  times?: ReadonlyMap<Hash, number>;
+  /** Opens sealed bodies. Without it, every sealed entry is pending. */
+  open?: Opener;
+  /** The key entries whose keys may open bodies. Defaults to every valid one so far. */
+  from?: ReadonlySet<Hash>;
+  /**
+   * The Writer's stand-ins for a batch: clear envelopes it seals only when it appends them, so
+   * the rule that a private colony's bodies are sealed doesn't apply.
+   */
+  standIn?: boolean;
+}
+
 /**
- * Apply one entry, or record it as invalid. Call finish() after the last one. `times` holds the
- * clock time of every entry of the log, for the clock rule; entries without a clock skip the rule.
+ * Whether an entry's body stays in the clear in a private colony: the genesis, membership and key
+ * entries, and the charter's own entries (its proposals, and the signatures and declines of them).
  */
-export function step(st: ColonyState, raw: RawEntry, times: ReadonlyMap<Hash, number> = new Map()): void {
-  const clockRule = checkClock(raw, times);
-  if (clockRule) {
-    st.invalid.push({
-      hash: raw.hash,
-      signer: raw.signer,
-      kind: kindOf(raw.payload),
-      code: 'bad_request',
-      rule: clockRule,
-    });
-    return;
-  }
+export function isClearEntry(st: ColonyState, env: Envelope): boolean {
+  if (isClearKind(env.kind)) return true;
+  if (env.kind === 'doc.propose') return env.body.doc === 'charter';
+  if (env.kind === 'doc.sign' || env.kind === 'doc.decline')
+    return st.versions.get(env.refs.version as Hash)?.doc === 'charter';
+  return false;
+}
+
+/** Whether the colony seals this entry's body: every body but the clear ones, in a private colony. */
+export const mustSeal = (st: ColonyState, env: Envelope): boolean =>
+  st.genesis?.private === true && !isClearEntry(st, env);
+
+/**
+ * Apply one entry, record it as invalid, or hold it as pending. Call finish() after the last one.
+ */
+export function step(st: ColonyState, raw: RawEntry, o: StepOptions = {}): void {
+  const invalid = (code: ErrorCode, rule: string, kind = kindOf(raw.payload)) =>
+    st.invalid.push({ hash: raw.hash, signer: raw.signer, kind, code, rule });
+  const clockRule = checkClock(raw, o.times ?? new Map());
+  if (clockRule) return void invalid('bad_request', clockRule);
   const decoded = decodeEntry(raw.payload);
-  if (!decoded.ok) {
-    st.invalid.push({
-      hash: raw.hash,
-      signer: raw.signer,
-      kind: kindOf(raw.payload),
-      code: 'bad_request',
-      rule: decoded.rule,
-    });
-    return;
+  if (!decoded.ok) return void invalid('bad_request', decoded.rule);
+  let env = decoded.env;
+  const pending = refList(env).some((r) => st.sealed.has(r.hash));
+  if (env.sealed) {
+    const opened = unseal(st, raw, env, o, pending);
+    if (opened === 'pending') return void st.sealed.add(raw.hash);
+    if ('code' in opened) return void invalid(opened.code, opened.rule, env.kind);
+    env = opened;
+  } else if (pending) {
+    return void st.sealed.add(raw.hash);
+  } else if (!o.standIn && mustSeal(st, env)) {
+    return void invalid('bad_request', 'must-be-sealed', env.kind);
   }
-  const env = decoded.env;
   const v = check(st, raw.signer, env);
   if (v) {
     st.invalid.push({ hash: raw.hash, signer: raw.signer, kind: env.kind, code: v.code, rule: v.rule });
@@ -409,6 +500,39 @@ export function step(st: ColonyState, raw: RawEntry, times: ReadonlyMap<Hash, nu
   st.kinds.set(raw.hash, env.kind);
   apply(st, raw.signer, env, raw.hash);
   st.entries.push({ hash: raw.hash, signer: raw.signer, env });
+}
+
+/**
+ * Open a sealed entry, checking the rules on its form: only kinds that may be sealed, only in a
+ * private colony, under a valid earlier epoch, and a body that opens and meets its kind's schema.
+ * 'pending' when this node holds no key for it, or it names a pending entry.
+ */
+function unseal(
+  st: ColonyState,
+  raw: RawEntry,
+  env: Envelope,
+  o: StepOptions,
+  pending: boolean,
+): Envelope | Violation | 'pending' {
+  const { epoch, data } = env.sealed!;
+  if (isClearKind(env.kind)) return fail('bad_request', 'must-be-clear', `a ${env.kind} body is never sealed`);
+  if (!st.genesis) return wrongState('before-genesis', 'the colony has no genesis yet');
+  if (!st.genesis.private) return fail('bad_request', 'not-encrypted', "a public colony's bodies are in the clear");
+  const e = st.epochs.get(epoch);
+  if (!e) return badRef('unknown-epoch', 'the entry names no earlier content-key epoch');
+  if (pending) return 'pending';
+  if ((env.kind === 'doc.sign' || env.kind === 'doc.decline') && isClearEntry(st, env))
+    return fail('bad_request', 'must-be-clear', "the charter's entries are in the clear");
+  const body = o.open?.(env, epoch, data, o.from ?? validKeyEntries(st)) ?? null;
+  if (body === null) return 'pending';
+  if (body === false) return fail('bad_request', 'unopenable', "the body doesn't open with the epoch's key");
+  const rule = checkBody(env.kind, body, raw.payload as Record<string, any>);
+  if (rule) return fail('bad_request', rule);
+  const { sealed: _sealed, ...head } = env;
+  const opened: Envelope = { ...head, body };
+  if (env.kind === 'doc.propose' && body.doc === 'charter')
+    return fail('bad_request', 'must-be-clear', "the charter's entries are in the clear");
+  return opened;
 }
 
 function kindOf(payload: unknown): string | null {
@@ -668,6 +792,17 @@ export function check(st: ColonyState, signer: Key, env: Envelope): Violation | 
         return notAllowed('not-allowed', "the charter doesn't let this member remove others");
       return null;
     }
+    case 'key.epoch':
+    case 'key.grant': {
+      if (!st.genesis.private) return fail('bad_request', 'not-encrypted', 'a public colony has no content keys');
+      if (!resolveSet(st, st.rules.keys, st.rules).includes(signer))
+        return notAllowed('not-keyholder', "the charter doesn't let this member hand out content keys");
+      if (env.kind === 'key.epoch' && st.epochs.has(b.epoch))
+        return wrongState('duplicate-epoch', 'an epoch with that id exists already');
+      for (const k of Object.keys(b.wraps))
+        if (!st.members.has(k)) return badRef('unknown-member', 'a wrap names a key that was never admitted');
+      return null;
+    }
     case 'doc.propose': {
       if (founding && b.doc !== 'charter' && b.doc !== 'closure')
         return wrongState('founding-only', 'during founding, only a charter or a closure can be proposed');
@@ -924,6 +1059,15 @@ function apply(st: ColonyState, signer: Key, env: Envelope, hash: Hash): void {
       m.removedAt = hash;
       m.removedBy = signer;
       endMembership(st, hash);
+      return;
+    }
+    case 'key.epoch':
+      st.epochs.set(b.epoch, { id: b.epoch, hash, by: signer, wraps: new Set(Object.keys(b.wraps)), grants: [] });
+      return;
+    case 'key.grant': {
+      const e = [...st.epochs.values()].find((x) => x.hash === env.refs.epoch)!;
+      for (const k of Object.keys(b.wraps)) e.wraps.add(k);
+      e.grants.push(hash);
       return;
     }
     case 'doc.propose': {

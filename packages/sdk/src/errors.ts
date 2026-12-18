@@ -11,6 +11,7 @@ export type BitbreakErrorCode =
   | 'colony_mismatch'
   | 'block_not_found'
   | 'no_colony'
+  | 'no_content_key'
   | 'not_found';
 
 export interface BitbreakErrorOptions {

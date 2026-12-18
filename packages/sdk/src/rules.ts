@@ -24,6 +24,8 @@ export interface Rules {
   invite: MemberSet;
   /** Who may remove any member. A member's inviter may always remove it. */
   remove: MemberSet;
+  /** Who holds and hands out a private colony's content keys: writes key.epoch and key.grant. */
+  keys: MemberSet;
   /** Rules per document kind. `charter` and `closure` are always present. */
   documents: Record<string, DocumentRule>;
   /** Who may write each colony record kind. Kinds not listed: any member. */
@@ -38,6 +40,7 @@ export function defaultRules(): Rules {
     roles: {},
     invite: 'founders',
     remove: 'founders',
+    keys: 'founders',
     documents: {
       charter: { propose: 'members', sign: { ...FOUNDERS_ALL } },
       closure: { propose: 'members', sign: { ...FOUNDERS_ALL } },
@@ -129,7 +132,7 @@ export function parseRules(text: string): ParsedRules {
       throw new Error('the rules must be a JSON object');
     const r = raw as Record<string, unknown>;
     for (const k of Object.keys(r)) {
-      if (!['roles', 'invite', 'remove', 'documents', 'records'].includes(k))
+      if (!['roles', 'invite', 'remove', 'keys', 'documents', 'records'].includes(k))
         throw new Error(`unknown rules field "${k}"`);
     }
     if (r.roles !== undefined) {
@@ -144,6 +147,7 @@ export function parseRules(text: string): ParsedRules {
     }
     if (r.invite !== undefined) rules.invite = parseSet(r.invite, 'invite');
     if (r.remove !== undefined) rules.remove = parseSet(r.remove, 'remove');
+    if (r.keys !== undefined) rules.keys = parseSet(r.keys, 'keys');
     if (r.documents !== undefined) {
       if (typeof r.documents !== 'object' || r.documents === null || Array.isArray(r.documents))
         throw new Error('documents must be an object');

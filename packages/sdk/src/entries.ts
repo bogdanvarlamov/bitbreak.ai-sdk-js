@@ -21,6 +21,8 @@ export const PROTOCOL_KINDS = [
   'member.join',
   'member.leave',
   'member.remove',
+  'key.epoch',
+  'key.grant',
   'task.post',
   'task.claim',
   'task.renew',
@@ -63,6 +65,11 @@ const HASH = /^[A-Za-z0-9]{8,200}$/;
 const B64U32 = /^[A-Za-z0-9_-]{43}$/;
 /** The most admissions one invitation allows. */
 export const MAX_USES = 1000;
+/** An epoch id: 16 bytes as hex. */
+const EPOCH = /^[0-9a-f]{32}$/;
+const B64U = /^[A-Za-z0-9_-]+$/;
+const MAX_WRAPS = 1000;
+const MAX_WRAP = 200;
 
 export interface Envelope {
   /** Envelope version. */
@@ -77,6 +84,11 @@ export interface Envelope {
   body: Record<string, any>;
   /** The writer's clock, in milliseconds. Shown to people; no replay rule reads it. */
   ts: number;
+  /**
+   * A sealed entry as decoded, before Replay opens it: the epoch whose key sealed the body, and the
+   * sealed body. `body` is empty until then. Absent once opened, and on clear entries.
+   */
+  sealed?: { epoch: string; data: string };
 }
 
 /**
@@ -113,6 +125,8 @@ export const REFS: Record<string, Record<string, RefSpec>> = {
   'member.join': { admission: { kind: 'member.admit' }, charter: { kind: 'doc.propose', optional: true } },
   'member.leave': {},
   'member.remove': {},
+  'key.epoch': {},
+  'key.grant': { epoch: { kind: 'key.epoch' } },
   'task.post': {
     inputs: { kind: 'task.post', many: true, optional: true },
     replaces: { kind: 'task.post', optional: true },
@@ -141,6 +155,12 @@ export const isB64U32 = (v: unknown): v is string => typeof v === 'string' && B6
 export const isRecordKind = (k: string) => RECORD_KIND.test(k);
 export const recordNamespace = (k: string) => RECORD_KIND.exec(k)?.[1] ?? null;
 export const isProtocolKind = (k: string): k is ProtocolKind => (PROTOCOL_KINDS as readonly string[]).includes(k);
+/**
+ * Kinds whose body is always in the clear, also in a private colony: what a node needs to read to
+ * know who is a member and to get content keys. The charter's own entries are clear too (D21);
+ * Replay decides those by the document.
+ */
+export const isClearKind = (k: string) => k === 'genesis' || k.startsWith('member.') || k.startsWith('key.');
 
 const isObj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, max: number, min = 1) => typeof v === 'string' && v.length >= min && v.length <= max;
@@ -177,7 +197,19 @@ function checkRefs(kind: string, refs: Record<string, unknown>): string | null {
   return null;
 }
 
-function checkBody(kind: string, b: Record<string, any>, env: Record<string, any>): string | null {
+function checkWraps(w: unknown): string | null {
+  if (!isObj(w)) return 'schema:wraps';
+  const list = Object.entries(w);
+  if (list.length > MAX_WRAPS) return 'schema:wraps';
+  for (const [k, v] of list) if (!isKey(k) || !str(v, MAX_WRAP) || !B64U.test(v as string)) return 'schema:wraps';
+  return null;
+}
+
+/**
+ * Check a body against its kind's schema, or return the rule it breaks. `env` is the entry's
+ * payload. Replay runs it on a sealed entry's body once it opens it.
+ */
+export function checkBody(kind: string, b: Record<string, any>, env: Record<string, any>): string | null {
   switch (kind) {
     case 'genesis':
       if (!str(b.name, MAX_NAME) || !oneLine(b.name)) return 'schema:name';
@@ -219,6 +251,11 @@ function checkBody(kind: string, b: Record<string, any>, env: Record<string, any
     case 'member.uninvite':
     case 'member.leave':
       return null;
+    case 'key.epoch':
+      if (typeof b.epoch !== 'string' || !EPOCH.test(b.epoch)) return 'schema:epoch';
+      return checkWraps(b.wraps);
+    case 'key.grant':
+      return checkWraps(b.wraps);
     case 'task.post':
       if (!str(b.label, MAX_NAME) || !oneLine(b.label)) return 'schema:label';
       if (b.worker_type !== undefined && (!str(b.worker_type, MAX_NAME) || !oneLine(b.worker_type)))
@@ -259,7 +296,11 @@ function checkBody(kind: string, b: Record<string, any>, env: Record<string, any
   }
 }
 
-/** Check an entry's payload and return its envelope, or the schema rule it breaks. */
+/**
+ * Check an entry's payload and return its envelope, or the schema rule it breaks. A sealed payload
+ * (an `epoch` and a `sealed` body instead of `body`) decodes to an envelope with `sealed` set and
+ * an empty body: its body is checked once Replay opens it.
+ */
 export function decodeEntry(payload: unknown): Decoded {
   if (!isObj(payload)) return { ok: false, rule: 'schema:envelope' };
   const p = payload as Record<string, any>;
@@ -273,17 +314,27 @@ export function decodeEntry(payload: unknown): Decoded {
   }
   const refs = p.refs === undefined ? {} : p.refs;
   if (!isObj(refs)) return { ok: false, rule: 'schema:refs' };
-  if (!isObj(p.body)) return { ok: false, rule: 'schema:body' };
+  const sealed = p.sealed !== undefined || p.epoch !== undefined;
+  if (sealed) {
+    if (p.body !== undefined) return { ok: false, rule: 'schema:body' };
+    if (typeof p.epoch !== 'string' || !EPOCH.test(p.epoch)) return { ok: false, rule: 'schema:epoch' };
+    if (typeof p.sealed !== 'string' || !B64U.test(p.sealed)) return { ok: false, rule: 'schema:sealed' };
+  } else if (!isObj(p.body)) return { ok: false, rule: 'schema:body' };
   if (typeof p.ts !== 'number' || !Number.isFinite(p.ts)) return { ok: false, rule: 'schema:ts' };
   if (p.to !== undefined && !isAddressee(p.to)) return { ok: false, rule: 'schema:to' };
   if (p.under !== undefined && kind !== 'task.post') return { ok: false, rule: 'schema:under' };
+  if (kind === 'task.post' && (!('under' in p) || (p.under !== null && !isHash(p.under))))
+    return { ok: false, rule: 'schema:under' };
   const refRule = checkRefs(kind, refs);
   if (refRule) return { ok: false, rule: refRule };
-  const bodyRule = checkBody(kind, p.body, p);
-  if (bodyRule) return { ok: false, rule: bodyRule };
-  const env: Envelope = { v: 1, kind, refs: refs as Envelope['refs'], body: p.body, ts: p.ts };
+  if (!sealed) {
+    const bodyRule = checkBody(kind, p.body, p);
+    if (bodyRule) return { ok: false, rule: bodyRule };
+  }
+  const env: Envelope = { v: 1, kind, refs: refs as Envelope['refs'], body: sealed ? {} : p.body, ts: p.ts };
   if (p.to !== undefined) env.to = p.to;
   if (kind === 'task.post') env.under = p.under;
+  if (sealed) env.sealed = { epoch: p.epoch, data: p.sealed };
   return { ok: true, env };
 }
 

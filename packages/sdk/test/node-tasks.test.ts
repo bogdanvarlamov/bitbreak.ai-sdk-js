@@ -5,7 +5,7 @@ import { after, before, describe, test } from 'node:test';
 import { CID } from 'multiformats/cid';
 import * as raw from 'multiformats/codecs/raw';
 import { sha256 } from 'multiformats/hashes/sha2';
-import { getBytes } from '../src/blocks.js';
+import { getBytes, putBytes } from '../src/blocks.js';
 import { labelKey, planKey, type BitbreakNode, type Hash } from '../src/index.js';
 import { refused, replayed, stateOf, stopNodes, twoFounders, until } from './peers.js';
 
@@ -185,10 +185,15 @@ describe('records and blocks', { concurrency: false }, () => {
     await assert.rejects(a.record('rec:test/note', 'text' as any), refused('bad_request', 'schema:body'));
   });
 
-  test('blocks are fetched from another node by CID, and missing ones time out', T, async () => {
+  test('blocks are fetched from another node by CID, sealed, and missing ones time out', T, async () => {
     const cid = await a.putBlock('block text');
     assert.equal(new TextDecoder().decode(await b.getBlock(cid)), 'block text');
-    assert.equal(new TextDecoder().decode(await getBytes((a as any).held.peer.ipfs, cid)), 'block text');
+    // The CID names the sealed bytes: a private colony's blockstore holds no plain text.
+    const stored = Buffer.from(await getBytes((a as any).held.peer.ipfs, cid));
+    assert.equal(stored.subarray(0, 16).toString(), 'bitbreak-enc-v2:');
+    assert.ok(!stored.toString('latin1').includes('block text'));
+    const plain = await putBytes((a as any).held.peer.ipfs, 'not sealed');
+    await assert.rejects(b.getBlock(plain), refused('bad_request', 'must-be-sealed'));
     const missing = CID.create(1, raw.code, await sha256.digest(randomBytes(16))).toString();
     await assert.rejects(b.getBlock(missing, { timeoutMs: 1000 }), refused('block_not_found', 'block-not-found'));
     await assert.rejects(b.getBlock('not a cid'), refused('bad_request', 'invalid-cid'));
